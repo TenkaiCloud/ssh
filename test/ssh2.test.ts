@@ -148,6 +148,12 @@ test('only a synchronous true from hostVerifier trusts the Server', async (t) =>
 	});
 });
 
+test('a key it cannot use destroys the socket handed to connect()', () => {
+	const sock = net.connect({ host: '127.0.0.1', port });
+	assert.throws(() => new Client().connect({ ...base, sock, privateKey: 'not a key' }));
+	assert.equal(sock.destroyed, true);
+});
+
 test('a key it cannot use throws from connect(), without the key in the message', () => {
 	for (const privateKey of [key('rsa_key'), 'not a key', 42]) {
 		assert.throws(

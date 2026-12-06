@@ -115,6 +115,13 @@ export async function connect(options: ConnectOptions): Promise<Session> {
 			return native.connect(settings, socket, verifier, cancel);
 		});
 
+		// The handshake ended, but its answer waited for the event loop while the signal aborted.
+		if (options.signal?.aborted) {
+			session.destroy();
+
+			throw aborted();
+		}
+
 		return new Session(session, hold);
 	} catch (error) {
 		hold.release();

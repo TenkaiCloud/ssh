@@ -216,6 +216,29 @@ test('connect rejects a wrong host key, and only a synchronous true from hostVer
 	});
 });
 
+test('connect rejects with ABORTED when its signal aborts while the handshake answer waits for the event loop', async () => {
+	const controller = new AbortController();
+	const connecting = connect({ ...base, signal: controller.signal });
+	const until = Date.now() + 500;
+
+	while (Date.now() < until) {
+		// Spins while the handshake ends.
+	}
+
+	controller.abort();
+
+	const outcome = await connecting.then(
+		(session) => {
+			session.destroy();
+
+			return 'connected';
+		},
+		(error: SshError) => error.code,
+	);
+
+	assert.equal(outcome, 'ABORTED');
+});
+
 test('connect refuses a Server without hybrid post-quantum key exchange', async () => {
 	const error = await connectError({ port: classicalPort });
 	assert.equal(error.code, 'WEAK_KEX');

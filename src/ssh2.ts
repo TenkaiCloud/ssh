@@ -41,7 +41,15 @@ export class Client extends EventEmitter {
 
 	/** Throws `INVALID_KEY` at once for a key it cannot use; every other failure comes as 'error', then 'close'. */
 	connect(config: ConnectConfig): void {
-		privateKeyOf(config.privateKey);
+		try {
+			privateKeyOf(config.privateKey);
+		} catch (error) {
+			// The client took `sock` over, also when the key stops it at once.
+			config.sock?.destroy();
+
+			throw error;
+		}
+
 		// A client connects again after it closed, as ssh2's does.
 		this.#session = null;
 		this.#closed = false;
