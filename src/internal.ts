@@ -176,7 +176,10 @@ export class LoopHold {
 }
 
 /** What `Channel` reads from the binding. */
-export type NativeChannel = Pick<native.SshChannel, 'read' | 'ended' | 'write' | 'resize' | 'eof' | 'close'>;
+export type NativeChannel = Pick<
+	native.SshChannel,
+	'read' | 'ended' | 'write' | 'resize' | 'eof' | 'close' | 'maxUnreadBytes'
+>;
 
 /** How a command ended. `exitCode` and `signal` are null when the result is unknown. */
 export interface Exit {
@@ -215,6 +218,10 @@ export class Channel extends Duplex {
 	#ended = false;
 	/** The binding's one reason, asked once: the end waits for it, so `read()` and `ended()` cannot race. */
 	#reason: Promise<string>;
+	/** Set once the end started: 'close' then follows, after 'end' when the reader still has output to read. */
+	#finishing = false;
+	/** Set when unread error output passed the limit: the binding then reports a local close, read as an overflow. */
+	#overflowed = false;
 	#closeEmitted = false;
 	#destroyedWhileEnding: (() => void) | null = null;
 
@@ -224,15 +231,9 @@ export class Channel extends Duplex {
 		this.exit = new Promise((resolve) => {
 			this.once('close', (exitCode: number | null, signal: string | null) => resolve({ exitCode, signal }));
 		});
-		// Error output waiting for its reader holds the pump as stdout does, so it stays in the binding's count.
-		this.stderr.on('drain', () => {
-			if (this.readableLength < this.readableHighWaterMark) {
-				void this.#pump();
-			}
-		});
 		this.#reason = channel.ended();
 		void this.#reason.then((reason) => {
-			this.endReason = endReasonOf(reason);
+			this.endReason = this.#overflowed ? 'overflow' : endReasonOf(reason);
 			this.#ended = true;
 			void this.#pump();
 		});
@@ -245,7 +246,7 @@ export class Channel extends Duplex {
 	 * the EOF, or once the channel ended, nothing waits for the reader: the remaining events are only an exit status.
 	 */
 	async #pump() {
-		if (this.#pumping || this.#closeEmitted) {
+		if (this.#pumping || this.#finishing) {
 			return;
 		}
 		this.#pumping = true;
@@ -261,8 +262,13 @@ export class Channel extends Duplex {
 				if (event.data && !this.#eof && !dropped) {
 					full = !this.push(event.data) || full;
 				}
+				// Error output does not hold stdout: a reader of stdout alone still gets it. What waits unread in
+				// `stderr` is held to the binding's limit instead.
 				if (event.stderr && !dropped) {
-					full = !this.stderr.write(event.stderr) || full;
+					this.stderr.write(event.stderr);
+					if (this.stderr.readableLength + this.stderr.writableLength > this.#channel.maxUnreadBytes) {
+						this.#overflow();
+					}
 				}
 				if (event.eof && !this.#eof) {
 					this.#eof = true;
@@ -289,17 +295,18 @@ export class Channel extends Duplex {
 			}
 		}
 		// The queue is empty once the channel ended; the reason decides how 'close' comes.
-		this.endReason = endReasonOf(await this.#reason);
+		const reason = await this.#reason;
+		this.endReason = this.#overflowed ? 'overflow' : endReasonOf(reason);
 		this.#pumping = false;
 		this.#finish();
 	}
 
 	/** As ssh2: the readable ends ('end' once read), the writable ends, then 'close' with the exit code, once. */
 	#finish() {
-		if (this.#closeEmitted) {
+		if (this.#finishing) {
 			return;
 		}
-		this.#closeEmitted = true;
+		this.#finishing = true;
 		if (!this.#eof && !this.destroyed) {
 			this.#eof = true;
 			this.push(null);
@@ -311,6 +318,7 @@ export class Channel extends Duplex {
 			if (!this.writableEnded && !this.destroyed) {
 				this.end();
 			}
+			this.#closeEmitted = true;
 			this.emit('close', unknown ? null : this.#exitCode, unknown ? null : this.#exitSignal);
 		};
 		// As ssh2, 'close' follows 'end', even for a reader that resumes late: its output waits in the readable.
@@ -332,9 +340,14 @@ export class Channel extends Duplex {
 	}
 
 	override _read() {
-		if (!this.stderr.writableNeedDrain) {
-			void this.#pump();
-		}
+		void this.#pump();
+	}
+
+	/** Closes the channel as the binding does past its limit: the output is dropped and the result unknown. */
+	#overflow() {
+		this.#overflowed = true;
+		this.endReason = 'overflow';
+		this.#channel.close().catch(() => {});
 	}
 
 	/** As ssh2: a write after the channel closed is dropped without an error, also once its writable ended. */

@@ -53,7 +53,7 @@ export interface ConnectOptions {
 	keepaliveInterval?: number;
 	/** Unanswered keepalives before the session ends. Default 3. */
 	keepaliveCountMax?: number;
-	/** Unread output a channel may hold, stdout and stderr together, before it closes. Default 64 MiB. */
+	/** Unread output a channel may hold on stdout, and on stderr, before it closes. Default 64 MiB each. */
 	maxUnreadBytes?: number;
 	/** Aborts the connection while it is being established. */
 	signal?: AbortSignal;

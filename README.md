@@ -125,7 +125,7 @@ In practice:
 ## Differences from ssh2
 
 - **Host verification is always required.** Provide either `hostKeyFingerprint` or `hostVerifier`. `hostVerifier(key)` receives the server's Ed25519 host key as a `Buffer` in SSH wire format and trusts the server only if it returns `true` synchronously. Any other value (including a Promise) or a thrown exception refuses the server with `HOST_KEY_REJECTED` (preserving any thrown error on `error.cause`). Verification runs on the first key exchange only, matching OpenSSH and ssh2.
-- **Unread channels close instead of throttling.** A channel nobody reads never blocks other channels on the same session. If unread stdout and stderr combined exceed `maxUnreadBytes` (default `64 MiB`), the channel closes with `exitCode: null` (`close(null)`) and `channel.endReason === 'overflow'`.
+- **Unread channels close instead of throttling.** A channel nobody reads never blocks other channels on the same session. If unread stdout, or unread stderr, exceeds `maxUnreadBytes` (default `64 MiB`), the channel closes with `exitCode: null` (`close(null)`) and `channel.endReason === 'overflow'`.
 - **`exitCode: null` / `close(null)` means the result is unknown.** `'close'` fires once, after `'end'`, with `(exitCode, signal)`. A `null` exit code (with a `null` signal) means the outcome is unknown: the session dropped, the channel was destroyed, or unread output exceeded `maxUnreadBytes`.
 - **Resource lifetime.** `Session` and `Channel` support `await using` (`Symbol.asyncDispose`). If you do not use `await using`, call `close()` or `destroy()` explicitly: an open session holds Node's event loop until closed, and an unclosed channel stays open until its command or session ends.
 

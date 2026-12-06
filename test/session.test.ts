@@ -93,6 +93,29 @@ test('await using destroys a channel still running', async (t) => {
 	assert.deepEqual(await exit, { exitCode: null, signal: null });
 });
 
+test('await using ends a channel whose command exited while its output was unread', { timeout: 5000 }, async (t) => {
+	const connected = await session(t);
+	let exit;
+	{
+		await using channel = await connected.spawn('echo unread; exit 3');
+		exit = channel.exit;
+		await new Promise((resolve) => setTimeout(resolve, 300));
+	}
+	assert.deepEqual(await exit, { exitCode: 3, signal: null });
+});
+
+test('stdout keeps flowing while error output waits unread', { timeout: 5000 }, async (t) => {
+	await using channel = await (await session(t)).spawn('head -c 5000000 /dev/zero >&2; echo out; sleep 30');
+	let stdout = '';
+	for await (const chunk of channel) {
+		stdout += chunk;
+		if (stdout.includes('out')) {
+			break;
+		}
+	}
+	assert.equal(stdout, 'out\n');
+});
+
 test('a Unix socket of the Server carries data both ways', async (t) => {
 	await using socket = await (await session(t)).openUnixSocket('/tmp/echo.sock');
 	socket.write('ping');

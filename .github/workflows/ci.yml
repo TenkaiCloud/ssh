@@ -157,6 +157,8 @@ jobs:
       id-token: write
     steps:
       - uses: actions/checkout@v5
+      - name: Check the tag matches the package version
+        run: test "v$(node -p 'require("./package.json").version')" = "$GITHUB_REF_NAME"
       - uses: actions/setup-node@v5
         with:
           node-version: 24

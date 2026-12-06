@@ -626,6 +626,7 @@ impl ChannelState {
 pub struct SshChannel {
 	events: tokio::sync::Mutex<mpsc::UnboundedReceiver<ChannelMsg>>,
 	queued_bytes: Arc<AtomicUsize>,
+	max_unread_bytes: usize,
 	state: Arc<ChannelState>,
 }
 
@@ -709,7 +710,7 @@ impl SshChannel {
 			drop(enqueue);
 			drain_state.finish(reason).await;
 		});
-		Self { events: tokio::sync::Mutex::new(events), queued_bytes, state }
+		Self { events: tokio::sync::Mutex::new(events), queued_bytes, max_unread_bytes, state }
 	}
 }
 
@@ -732,6 +733,12 @@ impl Drop for SshChannel {
 
 #[napi]
 impl SshChannel {
+	/// The unread output the channel may hold: JS holds the error output nobody reads to the same limit.
+	#[napi(getter)]
+	pub fn max_unread_bytes(&self) -> u32 {
+		self.max_unread_bytes as u32
+	}
+
 	/// The next events, oldest first, up to about 4 MiB of output; an empty list once the channel ended and its
 	/// queue is empty.
 	#[napi]
