@@ -32,6 +32,8 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: 24
+          # Its automatic cache runs `yarn cache dir` with the global Yarn 1, before Corepack is enabled.
+          package-manager-cache: false
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
@@ -78,6 +80,8 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: 24
+          # Its automatic cache runs `yarn cache dir` with the global Yarn 1, before Corepack is enabled.
+          package-manager-cache: false
       - run: corepack enable
       - run: yarn install --immutable
       - uses: actions/download-artifact@v5
@@ -101,6 +105,8 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: 24
+          # Its automatic cache runs `yarn cache dir` with the global Yarn 1, before Corepack is enabled.
+          package-manager-cache: false
       - run: corepack enable
       - run: yarn install --immutable
       - uses: actions/download-artifact@v5
@@ -142,6 +148,8 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: 24
+          # Its automatic cache runs `yarn cache dir` with the global Yarn 1, before Corepack is enabled.
+          package-manager-cache: false
           registry-url: https://registry.npmjs.org
       - run: corepack enable
       - run: yarn install --immutable
