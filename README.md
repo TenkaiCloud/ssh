@@ -19,7 +19,7 @@ Versions are published under the `next` dist-tag because some of russh's depende
 
 ## Install
 
-Requires Node.js 20 or later (ESM). The `await using` examples below need Node.js 24 or later, or TypeScript 5.2 or later; on older runtimes, call `close()` or `destroy()` yourself.
+Requires Node.js 24 or later (ESM).
 
 ```sh
 npm install @tenkai/ssh@next

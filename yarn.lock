@@ -1278,9 +1278,65 @@ __metadata:
     "@types/node": "npm:^24.0.0"
     oxfmt: "npm:^0.80.0"
     oxlint: "npm:1.95.0"
-    typescript: "npm:~6.0.3"
+    tsrs: "npm:7.1.0-beta.tsrs9"
   languageName: unknown
   linkType: soft
+
+"@tsrs/darwin-arm64@npm:7.1.0-beta.tsrs9":
+  version: 7.1.0-beta.tsrs9
+  resolution: "@tsrs/darwin-arm64@npm:7.1.0-beta.tsrs9"
+  conditions: os=darwin & cpu=arm64
+  languageName: node
+  linkType: hard
+
+"@tsrs/darwin-x64@npm:7.1.0-beta.tsrs9":
+  version: 7.1.0-beta.tsrs9
+  resolution: "@tsrs/darwin-x64@npm:7.1.0-beta.tsrs9"
+  conditions: os=darwin & cpu=x64
+  languageName: node
+  linkType: hard
+
+"@tsrs/linux-arm64-gnu@npm:7.1.0-beta.tsrs9":
+  version: 7.1.0-beta.tsrs9
+  resolution: "@tsrs/linux-arm64-gnu@npm:7.1.0-beta.tsrs9"
+  conditions: os=linux & cpu=arm64 & libc=glibc
+  languageName: node
+  linkType: hard
+
+"@tsrs/linux-arm64-musl@npm:7.1.0-beta.tsrs9":
+  version: 7.1.0-beta.tsrs9
+  resolution: "@tsrs/linux-arm64-musl@npm:7.1.0-beta.tsrs9"
+  conditions: os=linux & cpu=arm64 & libc=musl
+  languageName: node
+  linkType: hard
+
+"@tsrs/linux-x64-gnu@npm:7.1.0-beta.tsrs9":
+  version: 7.1.0-beta.tsrs9
+  resolution: "@tsrs/linux-x64-gnu@npm:7.1.0-beta.tsrs9"
+  conditions: os=linux & cpu=x64 & libc=glibc
+  languageName: node
+  linkType: hard
+
+"@tsrs/linux-x64-musl@npm:7.1.0-beta.tsrs9":
+  version: 7.1.0-beta.tsrs9
+  resolution: "@tsrs/linux-x64-musl@npm:7.1.0-beta.tsrs9"
+  conditions: os=linux & cpu=x64 & libc=musl
+  languageName: node
+  linkType: hard
+
+"@tsrs/win32-arm64@npm:7.1.0-beta.tsrs9":
+  version: 7.1.0-beta.tsrs9
+  resolution: "@tsrs/win32-arm64@npm:7.1.0-beta.tsrs9"
+  conditions: os=win32 & cpu=arm64
+  languageName: node
+  linkType: hard
+
+"@tsrs/win32-x64@npm:7.1.0-beta.tsrs9":
+  version: 7.1.0-beta.tsrs9
+  resolution: "@tsrs/win32-x64@npm:7.1.0-beta.tsrs9"
+  conditions: os=win32 & cpu=x64
+  languageName: node
+  linkType: hard
 
 "@tybys/wasm-util@npm:^0.10.3":
   version: 0.10.5
@@ -1641,6 +1697,42 @@ __metadata:
   languageName: node
   linkType: hard
 
+"tsrs@npm:7.1.0-beta.tsrs9":
+  version: 7.1.0-beta.tsrs9
+  resolution: "tsrs@npm:7.1.0-beta.tsrs9"
+  dependencies:
+    "@tsrs/darwin-arm64": "npm:7.1.0-beta.tsrs9"
+    "@tsrs/darwin-x64": "npm:7.1.0-beta.tsrs9"
+    "@tsrs/linux-arm64-gnu": "npm:7.1.0-beta.tsrs9"
+    "@tsrs/linux-arm64-musl": "npm:7.1.0-beta.tsrs9"
+    "@tsrs/linux-x64-gnu": "npm:7.1.0-beta.tsrs9"
+    "@tsrs/linux-x64-musl": "npm:7.1.0-beta.tsrs9"
+    "@tsrs/win32-arm64": "npm:7.1.0-beta.tsrs9"
+    "@tsrs/win32-x64": "npm:7.1.0-beta.tsrs9"
+  dependenciesMeta:
+    "@tsrs/darwin-arm64":
+      optional: true
+    "@tsrs/darwin-x64":
+      optional: true
+    "@tsrs/linux-arm64-gnu":
+      optional: true
+    "@tsrs/linux-arm64-musl":
+      optional: true
+    "@tsrs/linux-x64-gnu":
+      optional: true
+    "@tsrs/linux-x64-musl":
+      optional: true
+    "@tsrs/win32-arm64":
+      optional: true
+    "@tsrs/win32-x64":
+      optional: true
+  bin:
+    tsrs: ./bin/tsrs
+    tsrs-lint: ./bin/tsrs-lint
+  checksum: 10c0/ee2c39f94ee9fca0bc9b776378c4ca07a979b4e07e91561965f1410d8a901b3596305a771b66021d0d5ab948c588a4e945e0d632a912ef80d4c859a23da00a3b
+  languageName: node
+  linkType: hard
+
 "typanion@npm:^3.14.0, typanion@npm:^3.8.0":
   version: 3.14.0
   resolution: "typanion@npm:3.14.0"
@@ -1648,7 +1740,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"typescript@npm:^6.0.3, typescript@npm:~6.0.3":
+"typescript@npm:^6.0.3":
   version: 6.0.3
   resolution: "typescript@npm:6.0.3"
   bin:
@@ -1658,7 +1750,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"typescript@patch:typescript@npm%3A^6.0.3#optional!builtin<compat/typescript>, typescript@patch:typescript@npm%3A~6.0.3#optional!builtin<compat/typescript>":
+"typescript@patch:typescript@npm%3A^6.0.3#optional!builtin<compat/typescript>":
   version: 6.0.3
   resolution: "typescript@patch:typescript@npm%3A6.0.3#optional!builtin<compat/typescript>::version=6.0.3&hash=5786d5"
   bin:

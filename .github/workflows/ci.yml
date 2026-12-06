@@ -32,7 +32,7 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: 24
-          # Its automatic cache runs `yarn cache dir` with the global Yarn 1, before Corepack is enabled.
+          # Its automatic cache would run the global Yarn 1; the second setup-node caches with Corepack's Yarn.
           package-manager-cache: false
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -42,6 +42,10 @@ jobs:
       - run: cargo install cargo-zigbuild --locked
         if: contains(matrix.target, 'musl')
       - run: corepack enable
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: yarn
       - run: yarn install --immutable
       - run: yarn napi build --platform --release --esm --target ${{ matrix.target }} ${{ matrix.flags }} --js native.js --dts native.d.ts -- --locked
       - uses: actions/upload-artifact@v4
@@ -80,9 +84,13 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: 24
-          # Its automatic cache runs `yarn cache dir` with the global Yarn 1, before Corepack is enabled.
+          # Its automatic cache would run the global Yarn 1; the second setup-node caches with Corepack's Yarn.
           package-manager-cache: false
       - run: corepack enable
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: yarn
       - run: yarn install --immutable
       - uses: actions/download-artifact@v5
         with:
@@ -105,9 +113,13 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: 24
-          # Its automatic cache runs `yarn cache dir` with the global Yarn 1, before Corepack is enabled.
+          # Its automatic cache would run the global Yarn 1; the second setup-node caches with Corepack's Yarn.
           package-manager-cache: false
       - run: corepack enable
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: yarn
       - run: yarn install --immutable
       - uses: actions/download-artifact@v5
         with:
@@ -148,10 +160,14 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: 24
-          # Its automatic cache runs `yarn cache dir` with the global Yarn 1, before Corepack is enabled.
+          # Its automatic cache would run the global Yarn 1; the second setup-node caches with Corepack's Yarn.
           package-manager-cache: false
           registry-url: https://registry.npmjs.org
       - run: corepack enable
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: yarn
       - run: yarn install --immutable
       - uses: actions/download-artifact@v5
         with:

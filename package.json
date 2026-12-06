@@ -34,7 +34,7 @@
 		"native.d.ts"
 	],
 	"engines": {
-		"node": ">= 20"
+		"node": ">=24.0.0"
 	},
 	"os": [
 		"linux",
@@ -55,12 +55,12 @@
 	"scripts": {
 		"build": "yarn build:native && yarn build:ts",
 		"build:native": "napi build --platform --release --esm --js native.js --dts native.d.ts",
-		"build:ts": "rm -rf build && tsc -p tsconfig.build.json",
+		"build:ts": "rm -rf build && tsrs -p tsconfig.build.json",
 		"test": "node --test 'test/*.test.ts'",
 		"lint": "oxlint",
 		"lint:fix": "oxlint --fix",
 		"format": "oxfmt --write .",
-		"typecheck": "tsc --noEmit",
+		"typecheck": "tsrs --noEmit",
 		"prepublishOnly": "napi prepublish -t npm --no-gh-release",
 		"artifacts": "napi artifacts",
 		"version": "napi version"
@@ -70,7 +70,7 @@
 		"@types/node": "^24.0.0",
 		"oxfmt": "^0.80.0",
 		"oxlint": "1.95.0",
-		"typescript": "~6.0.3"
+		"tsrs": "7.1.0-beta.tsrs9"
 	},
 	"packageManager": "yarn@4.18.1"
 }
