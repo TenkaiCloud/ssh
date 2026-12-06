@@ -35,9 +35,11 @@ export class SshError extends Error {
 		super(message, options);
 		this.code = code;
 		this.name = code === 'ABORTED' ? 'AbortError' : 'SshError';
+
 		if (code === 'CLIENT_AUTHENTICATION') {
 			this.level = 'client-authentication';
 		}
+
 		if (code === 'HANDSHAKE_TIMEOUT') {
 			this.level = 'client-timeout';
 		}
@@ -47,23 +49,30 @@ export class SshError extends Error {
 export const aborted = () => new SshError('ABORTED', 'SSH operation aborted');
 
 /** The binding's errors lead their message with a code, `CODE: reason`: this moves it to an `SshError`. */
+// oxlint-disable-next-line anti-slop/no-unknown-parameters -- takes whatever a `catch` or a rejection received.
 export function typed(error: unknown): Error {
 	if (!(error instanceof Error)) {
 		return new Error(String(error));
 	}
+
 	const match = /^([A-Z_]+): ([\s\S]*)$/u.exec(error.message);
+
 	if (!match?.[1] || !isSshErrorCode(match[1])) {
 		return error;
 	}
+
 	return new SshError(match[1], match[2] ?? '', { cause: error.cause });
 }
 
 /** Node's descriptor of a socket. Node has no public API for it, so this reads its private `_handle`. */
+// oxlint-disable anti-slop/no-reflect-get, anti-slop/no-runtime-typeof -- reads Node's private, untyped `_handle`.
 function descriptorOf(sock: Socket): number | undefined {
 	const handle: unknown = Reflect.get(sock, '_handle');
 	const fd: unknown = handle && typeof handle === 'object' ? Reflect.get(handle, 'fd') : undefined;
+
 	return typeof fd === 'number' && Number.isInteger(fd) && fd >= 0 ? fd : undefined;
 }
+// oxlint-enable anti-slop/no-reflect-get, anti-slop/no-runtime-typeof
 
 /**
  * Hands `sock`, a TCP socket of Node, to the binding once it connects: a native `Socket` that owns a duplicate of
@@ -75,22 +84,29 @@ export async function socketOf(sock: Socket, timeoutMs: number, signal?: AbortSi
 		if (signal?.aborted) {
 			throw aborted();
 		}
+
 		if (sock.destroyed) {
 			throw new SshError('CONNECT_FAILED', 'The socket is closed');
 		}
+
 		// Node starts reading a socket once it connects unless it is paused; the SSH banner must stay in the kernel
 		// for the binding to read it.
 		sock.pause();
+
 		if (sock.connecting) {
 			await connected(sock, timeoutMs, signal);
 		}
+
 		if (sock.readableLength > 0) {
 			throw new SshError('CONNECT_FAILED', 'Node already read from the socket');
 		}
+
 		const fd = descriptorOf(sock);
+
 		if (fd === undefined) {
 			throw new SshError('CONNECT_FAILED', 'Only a TCP socket of Node on Linux or macOS can be handed over');
 		}
+
 		// Duplicated synchronously, so JS cannot close or reuse the number first.
 		return native.duplicateSocket(fd);
 	} finally {
@@ -104,16 +120,19 @@ function connected(sock: Socket, timeoutMs: number, signal?: AbortSignal) {
 			clearTimeout(timer);
 			signal?.removeEventListener('abort', onAbort);
 			sock.off('connect', onConnect).off('error', onError).off('close', onClose);
+
 			if (error) {
 				reject(error);
 			} else {
 				resolve();
 			}
 		};
+
 		const onConnect = () => settle();
 		const onError = (error: Error) => settle(new SshError('CONNECT_FAILED', error.message, { cause: error }));
 		const onClose = () => settle(new SshError('CONNECT_FAILED', 'The socket closed before it connected'));
 		const onAbort = () => settle(aborted());
+
 		const timer =
 			timeoutMs > 0
 				? setTimeout(
@@ -121,6 +140,7 @@ function connected(sock: Socket, timeoutMs: number, signal?: AbortSignal) {
 						timeoutMs,
 					)
 				: undefined;
+
 		signal?.addEventListener('abort', onAbort, { once: true });
 		sock.once('connect', onConnect).once('error', onError).once('close', onClose);
 	});
@@ -128,38 +148,53 @@ function connected(sock: Socket, timeoutMs: number, signal?: AbortSignal) {
 
 /** The private key as the binding takes it, checked before any connection; the key never reaches a message. */
 export function privateKeyOf(key: string | Uint8Array): string {
+	// oxlint-disable-next-line anti-slop/no-runtime-typeof -- the key comes from callers in JavaScript too.
 	if (typeof key !== 'string' && !(key instanceof Uint8Array)) {
 		throw new SshError('INVALID_KEY', 'The private key must be a string or a Buffer');
 	}
-	const text = typeof key === 'string' ? key : Buffer.from(key.buffer, key.byteOffset, key.byteLength).toString('utf8');
+
+	const text = !(key instanceof Uint8Array)
+		? key
+		: Buffer.from(key.buffer, key.byteOffset, key.byteLength).toString('utf8');
+
 	try {
 		native.checkPrivateKey(text);
 	} catch (error) {
 		throw typed(error);
 	}
+
 	return text;
 }
 
 export type HostVerifier = (key: Buffer) => boolean;
 
+/** Where `hostVerifierOf` keeps what a verifier threw, for the connection error to carry it as its cause. */
+export interface HostVerifierFailure {
+	error?: unknown;
+}
+
 /**
  * `hostVerifier`, made safe for the binding: only a synchronous `true` trusts the Server. A throw is kept in
  * `failure.error` and refuses the Server, so the caller reports it instead of it escaping as an uncaught one.
  */
-export function hostVerifierOf(verify: HostVerifier, failure: { error?: unknown }): HostVerifier {
+export function hostVerifierOf(verify: HostVerifier, failure: HostVerifierFailure): HostVerifier {
 	return (key) => {
 		try {
 			const answer: unknown = verify(key);
+
 			if (answer === true) {
 				return true;
 			}
+
 			if (answer instanceof Promise) {
 				answer.catch(() => {});
 				failure.error = new Error('hostVerifier must answer synchronously');
 			}
+
 			return false;
 		} catch (error) {
 			failure.error = error;
+
 			return false;
 		}
 	};
@@ -249,51 +284,29 @@ export class Channel extends Duplex {
 		if (this.#pumping || this.#finishing) {
 			return;
 		}
+
 		this.#pumping = true;
+
 		for (;;) {
 			const batch = await this.#channel.read().catch(() => []);
+
 			if (batch.length === 0) {
 				break;
 			}
+
 			let full = false;
+
 			for (const event of batch) {
-				// Output of a channel destroyed here, or that overflowed, is dropped: nobody waits for it any more.
-				const dropped = this.destroyed || this.endReason === 'overflow';
-				if (event.data && !this.#eof && !dropped) {
-					full = !this.push(event.data) || full;
-				}
-				// Error output does not hold stdout: a reader of stdout alone still gets it. What waits unread in
-				// `stderr` is held to the binding's limit instead.
-				if (event.stderr && !dropped) {
-					this.stderr.write(event.stderr);
-					if (this.stderr.readableLength + this.stderr.writableLength > this.#channel.maxUnreadBytes) {
-						this.#overflow();
-					}
-				}
-				if (event.eof && !this.#eof) {
-					this.#eof = true;
-					if (!this.destroyed) {
-						this.push(null);
-					}
-				}
-				// A channel destroyed here reports no exit: its result is unknown to whoever destroyed it.
-				if (dropped) {
-					continue;
-				}
-				if (event.exitCode != null) {
-					this.#exitCode = event.exitCode;
-					this.emit('exit', event.exitCode);
-				}
-				if (event.exitSignal != null) {
-					this.#exitSignal = `SIG${event.exitSignal}`;
-					this.emit('exit', null, this.#exitSignal);
-				}
+				full = this.#deliver(event) || full;
 			}
+
 			if (full && !this.#eof && !this.#ended) {
 				this.#pumping = false;
+
 				return;
 			}
 		}
+
 		// The queue is empty once the channel ended; the reason decides how 'close' comes.
 		const reason = await this.#reason;
 		this.endReason = this.#overflowed ? 'overflow' : endReasonOf(reason);
@@ -301,39 +314,91 @@ export class Channel extends Duplex {
 		this.#finish();
 	}
 
+	/** Hands one event of the binding to the streams; true when stdout is full. */
+	#deliver(event: native.ChannelEvent): boolean {
+		// Output of a channel destroyed here, or that overflowed, is dropped: nobody waits for it any more.
+		const dropped = this.destroyed || this.endReason === 'overflow';
+		const full = event.data !== undefined && !this.#eof && !dropped && !this.push(event.data);
+
+		// Error output does not hold stdout: a reader of stdout alone still gets it. What waits unread in
+		// `stderr` is held to the binding's limit instead.
+		if (event.stderr && !dropped) {
+			this.stderr.write(event.stderr);
+
+			if (this.stderr.readableLength + this.stderr.writableLength > this.#channel.maxUnreadBytes) {
+				this.#overflow();
+			}
+		}
+
+		if (event.eof && !this.#eof) {
+			this.#eof = true;
+
+			if (!this.destroyed) {
+				this.push(null);
+			}
+		}
+
+		// A channel destroyed here reports no exit: its result is unknown to whoever destroyed it.
+		if (dropped) {
+			return full;
+		}
+
+		if (event.exitCode !== undefined) {
+			this.#exitCode = event.exitCode;
+			this.emit('exit', event.exitCode);
+		}
+
+		if (event.exitSignal !== undefined) {
+			this.#exitSignal = `SIG${event.exitSignal}`;
+			this.emit('exit', null, this.#exitSignal);
+		}
+
+		return full;
+	}
+
 	/** As ssh2: the readable ends ('end' once read), the writable ends, then 'close' with the exit code, once. */
 	#finish() {
 		if (this.#finishing) {
 			return;
 		}
+
 		this.#finishing = true;
+
 		if (!this.#eof && !this.destroyed) {
 			this.#eof = true;
 			this.push(null);
 		}
+
 		// An overflow dropped output, and a destroy stopped listening: the result is unknown, whatever came before.
 		const unknown = this.destroyed || this.endReason === 'overflow';
 		this.stderr.end();
+
 		const close = () => {
 			if (!this.writableEnded && !this.destroyed) {
 				this.end();
 			}
+
 			this.#closeEmitted = true;
 			this.emit('close', unknown ? null : this.#exitCode, unknown ? null : this.#exitSignal);
 		};
+
 		// As ssh2, 'close' follows 'end', even for a reader that resumes late: its output waits in the readable.
 		// A destroyed stream never emits 'end', and an overflowed one dropped its output: neither waits.
 		if (this.destroyed || this.readableEnded || this.endReason === 'overflow') {
 			setImmediate(close);
+
 			return;
 		}
+
 		let done = false;
+
 		const once = () => {
 			if (!done) {
 				done = true;
 				setImmediate(close);
 			}
 		};
+
 		this.once('end', once);
 		// The reader may destroy the stream before it reads the end.
 		this.#destroyedWhileEnding = once;
@@ -351,14 +416,20 @@ export class Channel extends Duplex {
 	}
 
 	/** As ssh2: a write after the channel closed is dropped without an error, also once its writable ended. */
+	// oxlint-disable-next-line anti-slop/no-unknown-parameters -- Node's signature of `write()`.
 	override write(chunk: unknown, encoding?: BufferEncoding | WriteCallback, callback?: WriteCallback): boolean {
+		// oxlint-disable-next-line anti-slop/no-runtime-typeof -- tells Node's overloads of `write()` apart.
 		const done = typeof encoding === 'function' ? encoding : callback;
+
 		if (this.#closeEmitted || this.writableEnded || this.destroyed) {
 			if (done) {
 				process.nextTick(done);
 			}
+
 			return false;
 		}
+
+		// oxlint-disable-next-line anti-slop/no-runtime-typeof -- tells Node's overloads of `write()` apart.
 		return typeof encoding === 'string' ? super.write(chunk, encoding, done) : super.write(chunk, done);
 	}
 
@@ -401,6 +472,7 @@ export class Channel extends Duplex {
 		if (!this.#closeEmitted) {
 			this.destroy();
 		}
+
 		await this.exit;
 	}
 }

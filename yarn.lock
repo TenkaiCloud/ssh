@@ -5,6 +5,23 @@ __metadata:
   version: 10
   cacheKey: 10c0
 
+"@boringnode/tooling@npm:0.1.0":
+  version: 0.1.0
+  resolution: "@boringnode/tooling@npm:0.1.0"
+  dependencies:
+    "@oxlint/plugins": "npm:^1.92.0"
+  peerDependencies:
+    oxfmt: ">=0.66.0"
+    oxlint: ^1.78.0
+  peerDependenciesMeta:
+    oxfmt:
+      optional: true
+    oxlint:
+      optional: true
+  checksum: 10c0/d8b0c911b1c958a19af57ed48a73f0a2d7c3423fad158fff14f59460903e10876dc4ad4171cf064c798ab409682d7ffd79e71ef24ef0ad631bbb3238d7c4e776
+  languageName: node
+  linkType: hard
+
 "@emnapi/core@npm:2.0.0-beta.3":
   version: 2.0.0-beta.3
   resolution: "@emnapi/core@npm:2.0.0-beta.3"
@@ -1270,6 +1287,13 @@ __metadata:
   languageName: node
   linkType: hard
 
+"@oxlint/plugins@npm:^1.92.0":
+  version: 1.96.0
+  resolution: "@oxlint/plugins@npm:1.96.0"
+  checksum: 10c0/914bffa890ac7040065c915d34a818ce0c797223758f206a459dc7085f25e86f1984e79c43ba51a4ff9658c066cb6a9c6125230ed01a352c6ce66572d5468b1d
+  languageName: node
+  linkType: hard
+
 "@poppinss/ts-exec@npm:1.5.2":
   version: 1.5.2
   resolution: "@poppinss/ts-exec@npm:1.5.2"
@@ -1436,6 +1460,7 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "@tenkai/ssh@workspace:."
   dependencies:
+    "@boringnode/tooling": "npm:0.1.0"
     "@napi-rs/cli": "npm:3.11.1"
     "@poppinss/ts-exec": "npm:1.5.2"
     "@types/node": "npm:^24.0.0"

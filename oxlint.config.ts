@@ -1,12 +1,5 @@
-import { defineConfig } from 'oxlint';
+import { boringnodePreset } from '@boringnode/tooling/oxlint';
 
-// The core of the Tenkai monorepo's configuration, without its plugins of its own.
-export default defineConfig({
+export default boringnodePreset({
 	ignorePatterns: ['build/**', 'target/**', 'npm/**', 'native.js', 'native.d.ts'],
-	plugins: ['typescript', 'node'],
-	rules: {
-		'curly': ['error', 'all'],
-		'typescript/no-explicit-any': 'error',
-		'typescript/no-non-null-assertion': 'error',
-	},
 });

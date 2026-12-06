@@ -1,3 +1,4 @@
+import { Readable } from 'node:stream';
 import {
 	aborted,
 	Channel,
@@ -11,6 +12,7 @@ import {
 	type EndReason,
 	type Exit,
 	type HostVerifier,
+	type HostVerifierFailure,
 	type SshErrorCode,
 } from './internal.js';
 // @tenkai/ssh: an SSH client for Node.js with hybrid post-quantum key exchange, over russh.
@@ -22,9 +24,9 @@ import {
 //
 // `@tenkai/ssh/ssh2` offers the same client shaped like ssh2's `Client`.
 import type { Socket } from 'node:net';
-import type { Readable } from 'node:stream';
 
 export { Channel, SshError };
+
 export type { EndReason, Exit, HostVerifier, SshErrorCode };
 
 export interface ConnectOptions {
@@ -88,12 +90,14 @@ export async function connect(options: ConnectOptions): Promise<Session> {
 	const privateKey = privateKeyOf(options.privateKey);
 	const readyTimeout = options.readyTimeout ?? 20_000;
 	const started = Date.now();
-	const verifierFailure: { error?: unknown } = {};
+	const verifierFailure: HostVerifierFailure = {};
 	const verifier = options.hostVerifier ? hostVerifierOf(options.hostVerifier, verifierFailure) : undefined;
 	const hold = new LoopHold();
+
 	try {
 		const session = await cancellable(options.signal, async (cancel) => {
 			const socket = options.sock ? await socketOf(options.sock, readyTimeout, options.signal) : undefined;
+
 			const settings = {
 				host: options.host,
 				port: options.port ?? 22,
@@ -112,9 +116,11 @@ export async function connect(options: ConnectOptions): Promise<Session> {
 		return new Session(session, hold);
 	} catch (error) {
 		hold.release();
+
 		if (verifierFailure.error !== undefined && error instanceof Error) {
 			error.cause = verifierFailure.error;
 		}
+
 		throw error;
 	}
 }
@@ -124,9 +130,11 @@ async function cancellable<T>(signal: AbortSignal | undefined, run: (cancel: nat
 	if (signal?.aborted) {
 		throw aborted();
 	}
+
 	const cancel = new native.Cancellation();
 	const onAbort = () => cancel.cancel();
 	signal?.addEventListener('abort', onAbort, { once: true });
+
 	try {
 		return await run(cancel);
 	} catch (error) {
@@ -170,9 +178,10 @@ export class Session {
 		channel.on('data', (chunk: Buffer) => stdout.append(chunk));
 		channel.stderr.on('data', (chunk: Buffer) => stderr.append(chunk));
 		let inputError: unknown;
+
 		if (input === undefined) {
 			channel.end();
-		} else if (typeof input === 'string' || input instanceof Uint8Array) {
+		} else if (!(input instanceof Readable)) {
 			channel.end(input);
 		} else {
 			input.once('error', (error) => {
@@ -181,10 +190,13 @@ export class Session {
 			});
 			input.pipe(channel);
 		}
+
 		const exit = await channel.exit;
+
 		if (signal?.aborted) {
 			throw aborted();
 		}
+
 		if (inputError !== undefined) {
 			throw inputError;
 		}
@@ -205,7 +217,9 @@ export class Session {
 	}
 
 	async #channel(open: (cancel: native.Cancellation) => Promise<native.SshChannel>, signal?: AbortSignal) {
-		const channel = new Channel(await cancellable(signal, open));
+		const opened = await cancellable(signal, open);
+		const channel = new Channel(opened);
+
 		if (signal) {
 			const onAbort = () => channel.destroy();
 			signal.addEventListener('abort', onAbort, { once: true });
@@ -245,9 +259,11 @@ class Output {
 
 	append(chunk: Buffer) {
 		const room = this.#maximum - this.#size;
+
 		if (chunk.length > room) {
 			this.truncated = true;
 		}
+
 		if (room > 0) {
 			const kept = chunk.length > room ? chunk.subarray(0, room) : chunk;
 			this.#chunks.push(kept);

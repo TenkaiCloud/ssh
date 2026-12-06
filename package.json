@@ -66,6 +66,7 @@
 		"version": "napi version"
 	},
 	"devDependencies": {
+		"@boringnode/tooling": "0.1.0",
 		"@napi-rs/cli": "3.11.1",
 		"@poppinss/ts-exec": "1.5.2",
 		"@types/node": "^24.0.0",

@@ -48,20 +48,23 @@ export class Client extends EventEmitter {
 			(session) => {
 				if (this.#closed || abort.signal.aborted) {
 					session.destroy();
+
 					return;
 				}
+
 				this.#session = session;
 				void session.closed.then((error) =>
 					setImmediate(() => {
 						if (error) {
 							this.emit('error', error);
 						}
+
 						this.#emitClose();
 					}),
 				);
 				setImmediate(() => this.emit('ready'));
 			},
-			(error: unknown) =>
+			(error: Error) =>
 				setImmediate(() => {
 					if (!this.#closed) {
 						this.emit('error', error);
@@ -74,8 +77,10 @@ export class Client extends EventEmitter {
 	exec(command: string, callback: ChannelCallback): void;
 	exec(command: string, options: ExecOptions, callback: ChannelCallback): void;
 	exec(command: string, optionsOrCallback: ExecOptions | ChannelCallback, maybeCallback?: ChannelCallback): void {
-		const options = typeof optionsOrCallback === 'function' ? {} : optionsOrCallback;
-		const callback = typeof optionsOrCallback === 'function' ? optionsOrCallback : maybeCallback;
+		const [options, callback] =
+			// oxlint-disable-next-line anti-slop/no-runtime-typeof -- tells ssh2's overloads of `exec()` apart.
+			typeof optionsOrCallback === 'function' ? [{}, optionsOrCallback] : [optionsOrCallback, maybeCallback];
+
 		const pty = options.pty ? { rows: options.pty.rows ?? 24, cols: options.pty.cols ?? 80 } : undefined;
 		this.#open((session) => session.spawn(command, { pty }), callback);
 	}
@@ -89,13 +94,17 @@ export class Client extends EventEmitter {
 		if (!callback) {
 			throw new TypeError('A callback is required');
 		}
+
 		// SAFETY: ssh2 calls back with only an error when the channel did not open; its callers read no channel then.
 		const fail = callback as (error: Error) => void;
 		const session = this.#session;
+
 		if (!session) {
 			process.nextTick(fail, new SshError('NOT_CONNECTED', 'Not connected'));
+
 			return;
 		}
+
 		open(session).then(
 			(channel) => setImmediate(callback, undefined, channel),
 			async (error: Error) => {
@@ -105,6 +114,7 @@ export class Client extends EventEmitter {
 					await Promise.race([session.closed, new Promise((resolve) => (timer = setTimeout(resolve, 1000)))]);
 					clearTimeout(timer);
 				}
+
 				setImmediate(fail, error);
 			},
 		);
@@ -123,6 +133,7 @@ export class Client extends EventEmitter {
 	destroy(): void {
 		this.#abort?.abort();
 		this.#session?.destroy();
+
 		if (!this.#session) {
 			this.#emitClose();
 		}
