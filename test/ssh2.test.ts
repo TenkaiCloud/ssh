@@ -179,22 +179,24 @@ test('a refused user key reads as client-authentication', async () => {
 	assert.deepEqual([error.code, error.level], ['CLIENT_AUTHENTICATION', 'client-authentication']);
 });
 
-test('a client destroyed between its authentication and its ready only closes', async () => {
-	const client = new Client();
-	const events: string[] = [];
-	client.on('ready', () => events.push('ready'));
-	client.on('error', () => events.push('error'));
-	const closed = new Promise((resolve) => client.once('close', resolve));
+for (const stop of ['destroy', 'end'] as const) {
+	test(`a client stopped by ${stop}() between its authentication and its ready only closes`, async () => {
+		const client = new Client();
+		const events: string[] = [];
+		client.on('ready', () => events.push('ready'));
+		client.on('error', () => events.push('error'));
+		const closed = new Promise((resolve) => client.once('close', resolve));
 
-	// Destroys the client in the first check phase after the session exists, before the 'ready' it schedules.
-	const poll = () => (client.kex === null ? setImmediate(poll) : client.destroy());
+		// Stops the client in the first check phase after the session exists, before the 'ready' it schedules.
+		const poll = () => (client.kex === null ? setImmediate(poll) : client[stop]());
 
-	client.connect(base);
-	setImmediate(poll);
-	await closed;
-	await sleep(50);
-	assert.deepEqual(events, []);
-});
+		client.connect(base);
+		setImmediate(poll);
+		await closed;
+		await sleep(50);
+		assert.deepEqual(events, []);
+	});
+}
 
 test('a silent Server times out the handshake', async (t) => {
 	const silent = net.createServer(() => {}).listen(0, '127.0.0.1');

@@ -239,6 +239,13 @@ test('connect rejects with ABORTED when its signal aborts while the handshake an
 	assert.equal(outcome, 'ABORTED');
 });
 
+test('connect destroys the socket it was handed when it fails before using it', async () => {
+	const sock = net.connect({ host: '127.0.0.1', port: base.port });
+	const error = await connectError({ host: undefined, sock, signal: AbortSignal.abort() });
+	assert.equal(error.code, 'ABORTED');
+	assert.equal(sock.destroyed, true);
+});
+
 test('connect refuses a Server without hybrid post-quantum key exchange', async () => {
 	const error = await connectError({ port: classicalPort });
 	assert.equal(error.code, 'WEAK_KEX');
