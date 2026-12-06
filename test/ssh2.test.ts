@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import net, { type AddressInfo } from 'node:net';
 import { test, type TestContext } from 'node:test';
 import { Client, SshError, type Channel, type ConnectConfig } from '../src/ssh2.js';
-import { base, key, port, sleep } from './server.js';
+import { base, fingerprintOf, key, port, sleep } from './server.js';
 
 /** A connected client, destroyed after the test. */
 async function connected(t: TestContext, config: Partial<ConnectConfig> = {}) {
@@ -142,7 +142,10 @@ test('only a synchronous true from hostVerifier trusts the Server', async (t) =>
 
 	assert.ok(thrown.cause instanceof Error);
 	assert.equal(thrown.cause.message, 'verifier threw');
-	await connected(t, { hostKeyFingerprint: undefined, hostVerifier: (hostKey) => Buffer.isBuffer(hostKey) });
+	await connected(t, {
+		hostKeyFingerprint: undefined,
+		hostVerifier: (hostKey) => fingerprintOf(hostKey) === base.hostKeyFingerprint,
+	});
 });
 
 test('a key it cannot use throws from connect(), without the key in the message', () => {
@@ -168,6 +171,23 @@ test('a key as a Buffer connects', async (t) => {
 test('a refused user key reads as client-authentication', async () => {
 	const error = await connectError({ privateKey: key('unknown_key') });
 	assert.deepEqual([error.code, error.level], ['CLIENT_AUTHENTICATION', 'client-authentication']);
+});
+
+test('a client destroyed between its authentication and its ready only closes', async () => {
+	const client = new Client();
+	const events: string[] = [];
+	client.on('ready', () => events.push('ready'));
+	client.on('error', () => events.push('error'));
+	const closed = new Promise((resolve) => client.once('close', resolve));
+
+	// Destroys the client in the first check phase after the session exists, before the 'ready' it schedules.
+	const poll = () => (client.kex === null ? setImmediate(poll) : client.destroy());
+
+	client.connect(base);
+	setImmediate(poll);
+	await closed;
+	await sleep(50);
+	assert.deepEqual(events, []);
 });
 
 test('a silent Server times out the handshake', async (t) => {

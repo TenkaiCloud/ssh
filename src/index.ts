@@ -36,7 +36,8 @@ export interface ConnectOptions {
 	port?: number;
 	/**
 	 * A TCP socket of Node, connecting or connected, that nothing has read from yet. The client takes it over: its
-	 * descriptor is duplicated and the Node socket destroyed. Use it to choose the address yourself.
+	 * descriptor is duplicated and the Node socket destroyed, also when `connect` fails. Use it to choose the address
+	 * yourself. Node reads a socket once it connects: pause it before then if you wait for its 'connect'.
 	 */
 	sock?: Socket;
 	username: string;
@@ -87,7 +88,6 @@ export interface ExecResult extends Exit {
  * The session holds Node's event loop until it closes, as a socket does: close or destroy it.
  */
 export async function connect(options: ConnectOptions): Promise<Session> {
-	const privateKey = privateKeyOf(options.privateKey);
 	const readyTimeout = options.readyTimeout ?? 20_000;
 	const started = Date.now();
 	const verifierFailure: HostVerifierFailure = {};
@@ -95,6 +95,8 @@ export async function connect(options: ConnectOptions): Promise<Session> {
 	const hold = new LoopHold();
 
 	try {
+		const privateKey = privateKeyOf(options.privateKey);
+
 		const session = await cancellable(options.signal, async (cancel) => {
 			const socket = options.sock ? await socketOf(options.sock, readyTimeout, options.signal) : undefined;
 
@@ -116,6 +118,8 @@ export async function connect(options: ConnectOptions): Promise<Session> {
 		return new Session(session, hold);
 	} catch (error) {
 		hold.release();
+		// The client took `sock` over, also when it fails before handing it to the binding.
+		options.sock?.destroy();
 
 		if (verifierFailure.error !== undefined && error instanceof Error) {
 			error.cause = verifierFailure.error;
@@ -219,6 +223,13 @@ export class Session {
 	async #channel(open: (cancel: native.Cancellation) => Promise<native.SshChannel>, signal?: AbortSignal) {
 		const opened = await cancellable(signal, open);
 		const channel = new Channel(opened);
+
+		// The open answered, but its answer waited for the event loop while the signal aborted.
+		if (signal?.aborted) {
+			channel.destroy();
+
+			throw aborted();
+		}
 
 		if (signal) {
 			const onAbort = () => channel.destroy();

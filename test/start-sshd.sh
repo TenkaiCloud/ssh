@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Starts the test Server from `test/sshd` on BASE (default debian:12) at 127.0.0.1:PORT (default 2222), with fresh
+# Starts the test Server from `test/sshd` on BASE (default debian:12) at 127.0.0.1:PORT (default 2222), and its
+# classical-only sshd at PORT + 1, with fresh
 # keys in test/.tmp, and prints the environment `npm test` reads. Run `eval "$(test/start-sshd.sh)"`.
 set -euo pipefail
 base="${BASE:-debian:12}"
@@ -15,7 +16,7 @@ mkdir -p "$tmp"
 cp "$tmp/client_key.pub" "$here/sshd/authorized_keys"
 $docker build -q --build-arg "BASE=$base" -t "$name" "$here/sshd" >&2
 $docker rm -f "$name" >/dev/null 2>&1 || true
-$docker run -d --name "$name" -p "127.0.0.1:$port:22" "$name" >/dev/null
+$docker run -d --name "$name" -p "127.0.0.1:$port:22" -p "127.0.0.1:$((port + 1)):2223" "$name" >/dev/null
 for _ in $(seq 50); do
 	if ssh-keyscan -T 1 -p "$port" 127.0.0.1 >/dev/null 2>&1; then break; fi
 	sleep 0.2

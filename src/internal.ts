@@ -1,4 +1,4 @@
-import { Duplex, PassThrough } from 'node:stream';
+import { Duplex, Readable } from 'node:stream';
 import * as native from '../native.js';
 // What both APIs of @tenkaicloud/ssh share: errors, the hand-over of a socket, the checks of a key and of a host
 // verifier, and the channel stream over the binding. Not part of the public API.
@@ -239,7 +239,8 @@ type WriteCallback = (error?: Error | null) => void;
  * status, it was destroyed here, it overflowed, or the session ended.
  */
 export class Channel extends Duplex {
-	readonly stderr = new PassThrough();
+	/** Error output. Its `readableLength` is what waits unread, which the limit holds. */
+	readonly stderr = new Readable({ read() {} });
 	/** How the command ended, once the channel closed. Never rejects. */
 	readonly exit: Promise<Exit>;
 	/** Why the channel ended, once it did. */
@@ -322,19 +323,21 @@ export class Channel extends Duplex {
 
 		// Error output does not hold stdout: a reader of stdout alone still gets it. What waits unread in
 		// `stderr` is held to the binding's limit instead.
-		if (event.stderr && !dropped) {
-			this.stderr.write(event.stderr);
+		if (event.stderr && !dropped && !this.#eof) {
+			this.stderr.push(event.stderr);
 
-			if (this.stderr.readableLength + this.stderr.writableLength > this.#channel.maxUnreadBytes) {
+			if (this.stderr.readableLength > this.#channel.maxUnreadBytes) {
 				this.#overflow();
 			}
 		}
 
+		// The Server's EOF ends both outputs: SSH sends no error output after it either.
 		if (event.eof && !this.#eof) {
 			this.#eof = true;
 
 			if (!this.destroyed) {
 				this.push(null);
+				this.#endStderr();
 			}
 		}
 
@@ -371,7 +374,7 @@ export class Channel extends Duplex {
 
 		// An overflow dropped output, and a destroy stopped listening: the result is unknown, whatever came before.
 		const unknown = this.destroyed || this.endReason === 'overflow';
-		this.stderr.end();
+		this.#endStderr();
 
 		const close = () => {
 			if (!this.writableEnded && !this.destroyed) {
@@ -402,6 +405,17 @@ export class Channel extends Duplex {
 		this.once('end', once);
 		// The reader may destroy the stream before it reads the end.
 		this.#destroyedWhileEnding = once;
+
+		// Nothing waits to be read, as for a command without output: 'end' needs no reader, so `exit` settles.
+		if (this.readableLength === 0) {
+			this.read(0);
+		}
+	}
+
+	#endStderr() {
+		if (!this.stderr.destroyed) {
+			this.stderr.push(null);
+		}
 	}
 
 	override _read() {

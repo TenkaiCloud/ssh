@@ -48,6 +48,10 @@ jobs:
           cache: yarn
       - run: yarn install --immutable
       - run: yarn napi build --platform --release --esm --target ${{ matrix.target }} ${{ matrix.flags }} --js native.js --dts native.d.ts -- --locked
+      # Loads the binary a Mac user gets; the Linux x64 one runs the tests below.
+      - name: Load the binary
+        if: matrix.target == 'aarch64-apple-darwin'
+        run: node --input-type=module -e "const n = await import('./native.js'); try { n.checkPrivateKey('x') } catch (e) { if (!e.message.startsWith('INVALID_KEY')) throw e; process.exit(0) } process.exit(1)"
       - uses: actions/upload-artifact@v4
         with:
           name: bindings-${{ matrix.target }}

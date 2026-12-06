@@ -4,12 +4,14 @@ An SSH client for Node.js with hybrid post-quantum key exchange, built on [russh
 
 ## Post-quantum key exchange
 
-The client negotiates the hybrid post-quantum key exchange supported by the server:
+The client requires a hybrid post-quantum key exchange and negotiates the one the server supports:
 
 | Server                                            | Key exchange             |
 | ------------------------------------------------- | ------------------------ |
 | OpenSSH 9.9 and later (e.g. Debian 13)            | `mlkem768x25519-sha256`  |
 | OpenSSH 9.0 to 9.8 (e.g. Debian 12, Ubuntu 24.04) | `sntrup761x25519-sha512` |
+
+A server that offers neither, such as OpenSSH before 9.0 (Debian 11, Ubuntu 22.04) or one limited to `curve25519-sha256`, is refused with `WEAK_KEX` instead of falling back to a classical exchange.
 
 Both exchanges are hybrid: X25519 remains in the handshake, so the session stays protected by classical X25519 even if the post-quantum half is ever broken.
 
@@ -61,7 +63,7 @@ console.log(stdout, exitCode);
 - `session.spawn(command, { pty, signal })` starts a command and returns a `Channel`. Pass `pty: { rows, cols }` to allocate an `xterm-256color` pseudo-terminal.
 - `session.openUnixSocket(path, { signal })` opens a `Channel` to a Unix socket on the server, such as `/var/run/docker.sock`.
 - `session.close()` disconnects politely and cuts the connection after 2 seconds if unanswered. `session.destroy()` cuts the connection immediately. `Session` implements `Symbol.asyncDispose`, so `await using` calls `close()` when leaving the block.
-- `connect({ sock, ... })` takes an unread Node.js `net.Socket` (connecting or connected) if you need custom DNS lookup or address filtering. The client duplicates the file descriptor and destroys the Node socket.
+- `connect({ sock, ... })` takes an unread Node.js `net.Socket` (connecting or connected) if you need custom DNS lookup or address filtering. The client duplicates the file descriptor and destroys the Node socket, also when `connect` fails. Node reads a socket as soon as it connects, so pause it (`sock.pause()`) before it connects if you wait for `'connect'` yourself.
 
 ### Channels
 
@@ -119,7 +121,7 @@ In practice:
 
 - **Keys:** Unencrypted OpenSSH Ed25519 user keys and Ed25519 host keys only. Passing any other key format (including RSA, ECDSA, or encrypted keys) fails with `INVALID_KEY` before opening a connection.
 - **Authentication:** Public-key authentication only. No password, keyboard-interactive, or SSH agent authentication.
-- **Key exchange:** Strict key exchange (the Terrapin mitigation) is required. Servers that do not advertise it (such as unpatched OpenSSH before 9.6) are refused with `WEAK_KEX`.
+- **Key exchange:** A hybrid post-quantum key exchange and strict key exchange (the Terrapin mitigation) are both required. Servers without them are refused with `WEAK_KEX`.
 - **Omitted features:** No SFTP, no TCP port forwarding, no SSH agent, and no Windows support.
 
 ## Differences from ssh2
@@ -139,7 +141,7 @@ All errors are instances of `SshError` with a `code` property:
 | `HANDSHAKE_TIMEOUT`     | Connection or authentication exceeded `readyTimeout` (`level: 'client-timeout'`)                                                                       |
 | `HOST_KEY_REJECTED`     | Host key did not match `hostKeyFingerprint` or was rejected by `hostVerifier`                                                                          |
 | `CLIENT_AUTHENTICATION` | Server rejected the user key (`level: 'client-authentication'`)                                                                                        |
-| `WEAK_KEX`              | Server does not support strict key exchange                                                                                                            |
+| `WEAK_KEX`              | Server offers no hybrid post-quantum key exchange, or no strict key exchange                                                                           |
 | `INVALID_KEY`           | Private key is missing, malformed, encrypted, or not Ed25519 (rejected by `connect()` or thrown synchronously by `Client.connect()` before connecting) |
 | `ABORTED`               | Operation was cancelled (`name: 'AbortError'`)                                                                                                         |
 | `CHANNEL_FAILED`        | Server refused to open a channel, allocate a PTY, or start the command                                                                                 |

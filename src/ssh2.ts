@@ -17,6 +17,10 @@ export { Channel, SshError };
 
 export type ConnectConfig = Omit<ConnectOptions, 'signal'>;
 
+/**
+ * Typed as `@types/ssh2` types it, so ssh2's callers compile unchanged: when `error` is set, the channel did not open
+ * and `channel` is undefined.
+ */
 export type ChannelCallback = (error: Error | undefined, channel: Channel) => void;
 
 export interface ExecOptions {
@@ -62,7 +66,12 @@ export class Client extends EventEmitter {
 						this.#emitClose();
 					}),
 				);
-				setImmediate(() => this.emit('ready'));
+				// `destroy()` or `end()` may come before 'ready' does: then the client only closes.
+				setImmediate(() => {
+					if (!this.#closed && !abort.signal.aborted) {
+						this.emit('ready');
+					}
+				});
 			},
 			(error: Error) =>
 				setImmediate(() => {
@@ -95,7 +104,7 @@ export class Client extends EventEmitter {
 			throw new TypeError('A callback is required');
 		}
 
-		// SAFETY: ssh2 calls back with only an error when the channel did not open; its callers read no channel then.
+		// SAFETY: as ssh2, a channel that did not open calls back with its error alone; `ChannelCallback` says so.
 		const fail = callback as (error: Error) => void;
 		const session = this.#session;
 
@@ -122,6 +131,8 @@ export class Client extends EventEmitter {
 
 	/** Disconnects politely, then cuts the connection after 2 s. */
 	end(): void {
+		this.#abort?.abort();
+
 		if (this.#session) {
 			void this.#session.close();
 		} else {

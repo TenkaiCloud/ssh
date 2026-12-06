@@ -1,5 +1,5 @@
-// The native part of @tenkaicloud/ssh: an SSH client over russh 0.66 with post-quantum key exchange. `lib/client.js`
-// wraps it as an ssh2-shaped `Client`; this module is not part of the public API.
+// The native part of @tenkaicloud/ssh: an SSH client over russh 0.66 with post-quantum key exchange. `src/index.ts`
+// wraps it as the promise API and `src/ssh2.ts` as an ssh2-shaped `Client`; this module is not part of the public API.
 //
 //   checkPrivateKey(privateKey)                        // synchronous: INVALID_KEY before any connection
 //   const socket = duplicateSocket(sock._handle.fd)    // optional; synchronous, before JS can close the fd
@@ -31,7 +31,7 @@ use napi::{Error, Status};
 use napi_derive::napi;
 use russh::client::{self, AuthResult, DisconnectReason, Handle};
 use russh::keys::{decode_secret_key, Algorithm, HashAlg, PrivateKeyWithHashAlg, PublicKeyOrCertificate};
-use russh::{ChannelMsg, Disconnect};
+use russh::{AlgorithmKind, ChannelMsg, Disconnect, Preferred};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio_util::sync::CancellationToken;
 
@@ -186,17 +186,17 @@ impl client::Handler for Client {
 
 	async fn disconnected(&mut self, reason: DisconnectReason<Self::Error>) -> std::result::Result<(), Self::Error> {
 		match reason {
-			DisconnectReason::ReceivedDisconnect(_) => {
+			// The end that `close()` or `destroy()` asked for is clean, whatever russh then sees.
+			_ if self.local_end.load(Ordering::Acquire) => {
 				self.end(None);
 				Ok(())
 			}
-			// The end that `close()` asks for is clean too.
+			DisconnectReason::ReceivedDisconnect(info) => {
+				self.end(Some(format!("The Server disconnected: {}", info.message)));
+				Ok(())
+			}
 			DisconnectReason::Error(russh::Error::Disconnect) => {
-				self.end(None);
-				Ok(())
-			}
-			DisconnectReason::Error(_) if self.local_end.load(Ordering::Acquire) => {
-				self.end(None);
+				self.end(Some("The Server closed the connection".into()));
 				Ok(())
 			}
 			DisconnectReason::Error(error) => {
@@ -216,7 +216,7 @@ pub struct ConnectOptions {
 	pub private_key: String,
 	/// `SHA256:…`, as `ssh-keygen -lf` prints it; or pass a host verifier to `connect`.
 	pub host_key_fingerprint: Option<String>,
-	/// From here to the end of authentication. Default 15 s, as ssh_client.ts; 0 waits without limit, as ssh2.
+	/// From here to the end of authentication. Default 20 s, as `connect()`; 0 waits without limit, as ssh2.
 	pub ready_timeout_ms: Option<u32>,
 	/// Default 10 s and 3, as ssh_client.ts. An interval of 0 disables keepalives and the inactivity timeout.
 	pub keepalive_interval_ms: Option<u32>,
@@ -291,7 +291,8 @@ async fn establish(
 		0 => None,
 		ms => Some(Duration::from_millis(ms.into())),
 	};
-	let count_max = options.keepalive_count_max.unwrap_or(3);
+	// russh drops a session at its first keepalive when the count is 0.
+	let count_max = options.keepalive_count_max.unwrap_or(3).max(1);
 	let mut config = client::Config {
 		keepalive_interval: keepalive,
 		keepalive_max: count_max as usize,
@@ -303,6 +304,8 @@ async fn establish(
 	};
 	// Tenkai records only the Ed25519 host key of a Server.
 	config.preferred.key = std::borrow::Cow::Owned(vec![Algorithm::Ed25519]);
+	// Hybrid post-quantum key exchange only: a Server without one is refused rather than silently classical.
+	config.preferred.kex = Preferred::POST_QUANTUM.kex;
 
 	let (ended, ended_receiver) = watch::channel(None);
 	let session_token = CancellationToken::new();
@@ -327,6 +330,8 @@ async fn establish(
 			failure("HOST_KEY_REJECTED", "Host denied (verification failed)")
 		} else if *weak_kex.lock().unwrap() {
 			failure("WEAK_KEX", "The Server does not offer strict key exchange")
+		} else if matches!(e, russh::Error::NoCommonAlgo { kind: AlgorithmKind::Kex, .. }) {
+			failure("WEAK_KEX", "The Server offers no hybrid post-quantum key exchange")
 		} else {
 			failure("CONNECT_FAILED", e)
 		}
@@ -408,6 +413,7 @@ impl SshSession {
 	/// Ends the session politely: the Server gets 2 s to see the disconnect and the session to end, then `destroy()`.
 	#[napi]
 	pub async fn close(&self) -> Result<()> {
+		self.local_end.store(true, Ordering::Release);
 		let mut ended = self.ended.clone();
 		let polite = async {
 			if !self.handle.is_closed() {

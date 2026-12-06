@@ -5,7 +5,7 @@ import net, { type AddressInfo } from 'node:net';
 import { Readable } from 'node:stream';
 import { test, type TestContext } from 'node:test';
 import { connect, SshError, type ConnectOptions } from '../src/index.js';
-import { base, key } from './server.js';
+import { base, classicalPort, fingerprintOf, key, sleep } from './server.js';
 
 async function session(t: TestContext, options: Partial<ConnectOptions> = {}) {
 	const connected = await connect({ ...base, ...options });
@@ -210,7 +210,63 @@ test('connect rejects a wrong host key, and only a synchronous true from hostVer
 
 	assert.ok(thrown.cause instanceof Error);
 	assert.equal(thrown.cause.message, 'verifier threw');
-	await session(t, { hostKeyFingerprint: undefined, hostVerifier: (hostKey) => Buffer.isBuffer(hostKey) });
+	await session(t, {
+		hostKeyFingerprint: undefined,
+		hostVerifier: (hostKey) => fingerprintOf(hostKey) === base.hostKeyFingerprint,
+	});
+});
+
+test('connect refuses a Server without hybrid post-quantum key exchange', async () => {
+	const error = await connectError({ port: classicalPort });
+	assert.equal(error.code, 'WEAK_KEX');
+});
+
+test('exec rejects with ABORTED when its signal aborts while the open answer waits for the event loop', async (t) => {
+	const connected = await session(t);
+	const controller = new AbortController();
+	const running = connected.exec('sleep 600', { signal: controller.signal });
+
+	// The event loop is busy while the Server answers: the answer waits in Node's queue.
+	for (const until = Date.now() + 200; Date.now() < until;) {}
+
+	controller.abort();
+
+	const outcome = await Promise.race([
+		running.then(
+			() => 'resolved',
+			(error: SshError) => error.code,
+		),
+		sleep(3000).then(() => 'still running 3 s after the abort'),
+	]);
+
+	assert.equal(outcome, 'ABORTED');
+});
+
+test('the exit of a command without output settles with nobody reading', { timeout: 5000 }, async (t) => {
+	const connected = await session(t);
+	const channel = await connected.spawn('true');
+	const exit = await channel.exit;
+	assert.deepEqual(exit, { exitCode: 0, signal: null });
+});
+
+test("the Server's EOF ends the error output too", { timeout: 5000 }, async (t) => {
+	const connected = await session(t);
+	const channel = await connected.spawn('exec 1>&- 2>&-; cat >/dev/null');
+	// A caller that ends its input once both outputs ended.
+	channel.stderr.once('end', () => channel.end());
+	channel.resume();
+	channel.stderr.resume();
+	const exit = await channel.exit;
+	assert.deepEqual(exit, { exitCode: 0, signal: null });
+});
+
+test('unread error output counts each byte once against the limit', { timeout: 5000 }, async (t) => {
+	const connected = await session(t, { maxUnreadBytes: 65_536 });
+	const channel = await connected.spawn('head -c 32768 /dev/zero >&2; sleep 0.3; head -c 32768 /dev/zero >&2');
+	channel.resume();
+	const exit = await channel.exit;
+	assert.deepEqual(exit, { exitCode: 0, signal: null });
+	assert.equal(channel.stderr.readableLength, 65_536);
 });
 
 test('connect rejects a refused user key as client-authentication', async () => {
