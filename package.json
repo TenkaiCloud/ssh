@@ -56,7 +56,7 @@
 		"build": "yarn build:native && yarn build:ts",
 		"build:native": "napi build --platform --release --esm --js native.js --dts native.d.ts",
 		"build:ts": "rm -rf build && tsrs -p tsconfig.build.json",
-		"test": "node --test 'test/*.test.ts'",
+		"test": "node --import=@poppinss/ts-exec --test 'test/*.test.ts'",
 		"lint": "oxlint",
 		"lint:fix": "oxlint --fix",
 		"format": "oxfmt --write .",
@@ -67,6 +67,7 @@
 	},
 	"devDependencies": {
 		"@napi-rs/cli": "3.11.1",
+		"@poppinss/ts-exec": "1.5.2",
 		"@types/node": "^24.0.0",
 		"oxfmt": "^0.80.0",
 		"oxlint": "1.95.0",

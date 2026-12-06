@@ -12,7 +12,7 @@ import {
 	type Exit,
 	type HostVerifier,
 	type SshErrorCode,
-} from './internal.ts';
+} from './internal.js';
 // @tenkai/ssh: an SSH client for Node.js with hybrid post-quantum key exchange, over russh.
 //
 //   await using session = await connect({ host, username, privateKey, hostKeyFingerprint })

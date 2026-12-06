@@ -2,8 +2,8 @@
 import assert from 'node:assert/strict';
 import net, { type AddressInfo } from 'node:net';
 import { test, type TestContext } from 'node:test';
-import { Client, SshError, type Channel, type ConnectConfig } from '../src/ssh2.ts';
-import { base, key, port, sleep } from './server.ts';
+import { Client, SshError, type Channel, type ConnectConfig } from '../src/ssh2.js';
+import { base, key, port, sleep } from './server.js';
 
 /** A connected client, destroyed after the test. */
 async function connected(t: TestContext, config: Partial<ConnectConfig> = {}) {

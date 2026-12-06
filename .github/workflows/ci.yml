@@ -136,7 +136,7 @@ jobs:
           (cd npm/linux-x64-gnu && npm pack --pack-destination /tmp/smoke)
           npm pack --pack-destination /tmp/smoke
           cp test/*.ts /tmp/smoke/
-          sed -i "s|'../src/index.ts'|'@tenkai/ssh'|; s|'../src/ssh2.ts'|'@tenkai/ssh/ssh2'|" /tmp/smoke/*.test.ts
+          sed -i "s|'../src/index.js'|'@tenkai/ssh'|; s|'../src/ssh2.js'|'@tenkai/ssh/ssh2'|; s|'./server.js'|'./server.ts'|" /tmp/smoke/*.test.ts
       - name: Install and test on node:26-bookworm-slim
         run: |
           eval "$(test/start-sshd.sh)"

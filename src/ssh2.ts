@@ -10,8 +10,8 @@
 //   timeout.
 // What differs is in the README: the narrow scope, the required host verification and the close on overflow.
 import { EventEmitter } from 'node:events';
-import { Channel, privateKeyOf, SshError } from './internal.ts';
-import { connect, type ConnectOptions, type Session } from './index.ts';
+import { Channel, privateKeyOf, SshError } from './internal.js';
+import { connect, type ConnectOptions, type Session } from './index.js';
 
 export { Channel, SshError };
 

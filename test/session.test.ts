@@ -4,8 +4,8 @@ import { execFile } from 'node:child_process';
 import net, { type AddressInfo } from 'node:net';
 import { Readable } from 'node:stream';
 import { test, type TestContext } from 'node:test';
-import { connect, SshError, type ConnectOptions } from '../src/index.ts';
-import { base, key } from './server.ts';
+import { connect, SshError, type ConnectOptions } from '../src/index.js';
+import { base, key } from './server.js';
 
 async function session(t: TestContext, options: Partial<ConnectOptions> = {}) {
 	const connected = await connect({ ...base, ...options });
@@ -170,7 +170,7 @@ test('connect times out on a silent Server, and aborts on its signal', async (t)
 
 test('the process exits once the session closed, and not before', async () => {
 	const script = `
-		import { connect } from ${JSON.stringify(import.meta.resolve('../src/index.ts'))};
+		import { connect } from '../src/index.js';
 		const session = await connect(${JSON.stringify(base)});
 		setTimeout(async () => {
 			console.log((await session.exec('echo late')).stdout.trim());
@@ -178,8 +178,12 @@ test('the process exits once the session closed, and not before', async () => {
 		}, 300);
 	`;
 	const output = await new Promise<string>((resolve, reject) =>
-		execFile(process.execPath, ['--input-type=module', '-e', script], { timeout: 10_000 }, (error, stdout) =>
-			error ? reject(error) : resolve(stdout),
+		execFile(
+			process.execPath,
+			// Only the TypeScript loader of the test run, so the script imports the module the test does.
+			[...process.execArgv.filter((flag) => flag.startsWith('--import')), '--input-type=module', '-e', script],
+			{ cwd: import.meta.dirname, timeout: 10_000 },
+			(error, stdout) => (error ? reject(error) : resolve(stdout)),
 		),
 	);
 	assert.equal(output.trim(), 'late');
