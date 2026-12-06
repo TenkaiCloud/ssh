@@ -63,16 +63,60 @@
 		"typecheck": "tsrs --noEmit",
 		"prepublishOnly": "napi prepublish -t npm --no-gh-release",
 		"artifacts": "napi artifacts",
-		"version": "napi version"
+		"release": "release-it"
 	},
 	"devDependencies": {
 		"@boringnode/tooling": "0.1.0",
 		"@napi-rs/cli": "3.11.1",
 		"@poppinss/ts-exec": "1.5.2",
+		"@release-it/conventional-changelog": "12.0.2",
 		"@types/node": "^24.0.0",
 		"oxfmt": "^0.80.0",
 		"oxlint": "1.95.0",
+		"release-it": "21.1.3",
 		"tsrs": "7.1.0-beta.tsrs9"
 	},
-	"packageManager": "yarn@4.18.1"
+	"packageManager": "yarn@4.18.1",
+	"publishConfig": {
+		"access": "public",
+		"tag": "next",
+		"provenance": true
+	},
+	"release-it": {
+		"plugins": {
+			"@release-it/conventional-changelog": {
+				"preset": {
+					"name": "conventionalcommits",
+					"preMajor": true
+				}
+			}
+		},
+		"hooks": {
+			"after:bump": [
+				"napi create-npm-dirs",
+				"napi artifacts",
+				"sed -i \"s/'${latestVersion}'/'${version}'/g\" native.js"
+			]
+		},
+		"git": {
+			"commitMessage": "chore(release): ${version}",
+			"tagAnnotation": "v${version}",
+			"tagName": "v${version}",
+			"requireBranch": "main"
+		},
+		"github": {
+			"release": true,
+			"releaseName": "v${version}"
+		},
+		"npm": {
+			"publish": true,
+			"skipChecks": true,
+			"tag": "next",
+			"publishArgs": [
+				"--provenance",
+				"--access",
+				"public"
+			]
+		}
+	}
 }
