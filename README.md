@@ -1,6 +1,6 @@
-# @tenkai/ssh
+# @tenkaicloud/ssh
 
-An SSH client for Node.js with hybrid post-quantum key exchange, built on [russh](https://github.com/Eugeny/russh) for [Tenkai](https://tenkai.cloud) and limited to what Tenkai needs (see [Scope and limitations](#scope-and-limitations)). It exposes a promise-based ESM API from `@tenkai/ssh` and an [ssh2](https://github.com/mscdex/ssh2)-shaped `Client` from `@tenkai/ssh/ssh2`.
+An SSH client for Node.js with hybrid post-quantum key exchange, built on [russh](https://github.com/Eugeny/russh) for [Tenkai](https://tenkai.cloud) and limited to what Tenkai needs (see [Scope and limitations](#scope-and-limitations)). It exposes a promise-based ESM API from `@tenkaicloud/ssh` and an [ssh2](https://github.com/mscdex/ssh2)-shaped `Client` from `@tenkaicloud/ssh/ssh2`.
 
 ## Post-quantum key exchange
 
@@ -22,7 +22,7 @@ Versions are published under the `next` dist-tag because some of russh's depende
 Requires Node.js 24 or later (ESM).
 
 ```sh
-npm install @tenkai/ssh@next
+npm install @tenkaicloud/ssh@next
 ```
 
 Prebuilt native binaries are included for:
@@ -36,7 +36,7 @@ No Rust toolchain is needed to install or run the package.
 
 ```ts
 import { readFileSync } from 'node:fs';
-import { connect } from '@tenkai/ssh';
+import { connect } from '@tenkaicloud/ssh';
 
 await using session = await connect({
 	host: 'server.example.com',
@@ -82,11 +82,11 @@ for await (const chunk of logs) {
 
 ### ssh2-compatible client
 
-To swap out `ssh2` without rewriting existing callers, import `Client` from `@tenkai/ssh/ssh2`:
+To swap out `ssh2` without rewriting existing callers, import `Client` from `@tenkaicloud/ssh/ssh2`:
 
 ```ts
 import { readFileSync } from 'node:fs';
-import { Client } from '@tenkai/ssh/ssh2';
+import { Client } from '@tenkaicloud/ssh/ssh2';
 
 const client = new Client();
 client.on('ready', () => {
@@ -144,7 +144,7 @@ All errors are instances of `SshError` with a `code` property:
 | `ABORTED`               | Operation was cancelled (`name: 'AbortError'`)                                                                                                         |
 | `CHANNEL_FAILED`        | Server refused to open a channel, allocate a PTY, or start the command                                                                                 |
 | `CONNECTION_LOST`       | Session ended while opening or using a channel                                                                                                         |
-| `NOT_CONNECTED`         | `@tenkai/ssh/ssh2` `Client` method was called before `'ready'` or without an active session                                                            |
+| `NOT_CONNECTED`         | `@tenkaicloud/ssh/ssh2` `Client` method was called before `'ready'` or without an active session                                                       |
 
 ## Development and testing
 

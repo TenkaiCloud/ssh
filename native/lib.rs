@@ -1,4 +1,4 @@
-// The native part of @tenkai/ssh: an SSH client over russh 0.66 with post-quantum key exchange. `lib/client.js`
+// The native part of @tenkaicloud/ssh: an SSH client over russh 0.66 with post-quantum key exchange. `lib/client.js`
 // wraps it as an ssh2-shaped `Client`; this module is not part of the public API.
 //
 //   checkPrivateKey(privateKey)                        // synchronous: INVALID_KEY before any connection

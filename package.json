@@ -1,5 +1,5 @@
 {
-	"name": "@tenkai/ssh",
+	"name": "@tenkaicloud/ssh",
 	"version": "0.1.0-next.0",
 	"description": "An SSH client for Node.js with post-quantum key exchange, over russh",
 	"license": "MIT",
@@ -42,7 +42,7 @@
 	],
 	"napi": {
 		"binaryName": "ssh",
-		"packageName": "@tenkai/ssh",
+		"packageName": "@tenkaicloud/ssh",
 		"targets": [
 			"x86_64-unknown-linux-gnu",
 			"aarch64-unknown-linux-gnu",

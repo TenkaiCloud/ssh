@@ -1,6 +1,6 @@
 import { Duplex, PassThrough } from 'node:stream';
 import * as native from '../native.js';
-// What both APIs of @tenkai/ssh share: errors, the hand-over of a socket, the checks of a key and of a host
+// What both APIs of @tenkaicloud/ssh share: errors, the hand-over of a socket, the checks of a key and of a host
 // verifier, and the channel stream over the binding. Not part of the public API.
 import type { Socket } from 'node:net';
 

@@ -1,5 +1,5 @@
-// @tenkai/ssh/ssh2: the client of @tenkai/ssh shaped like ssh2's `Client`, so it replaces ssh2 without changing
-// its callers. New code should use the promise API of `@tenkai/ssh`.
+// @tenkaicloud/ssh/ssh2: the client of @tenkaicloud/ssh shaped like ssh2's `Client`, so it replaces ssh2 without changing
+// its callers. New code should use the promise API of `@tenkaicloud/ssh`.
 //
 // What it keeps from ssh2:
 // - 'ready', then 'error' and 'close' when the session ends badly; only 'close' after `destroy()` or `end()`;

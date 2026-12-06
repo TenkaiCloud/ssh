@@ -15,14 +15,14 @@ import {
 	type HostVerifierFailure,
 	type SshErrorCode,
 } from './internal.js';
-// @tenkai/ssh: an SSH client for Node.js with hybrid post-quantum key exchange, over russh.
+// @tenkaicloud/ssh: an SSH client for Node.js with hybrid post-quantum key exchange, over russh.
 //
 //   await using session = await connect({ host, username, privateKey, hostKeyFingerprint })
 //   const { stdout, exitCode } = await session.exec('uptime')
 //   await using logs = await session.spawn('docker logs -f app')
 //   const docker = await session.openUnixSocket('/var/run/docker.sock')
 //
-// `@tenkai/ssh/ssh2` offers the same client shaped like ssh2's `Client`.
+// `@tenkaicloud/ssh/ssh2` offers the same client shaped like ssh2's `Client`.
 import type { Socket } from 'node:net';
 
 export { Channel, SshError };
