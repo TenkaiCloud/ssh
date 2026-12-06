@@ -1,25 +1,14 @@
-// Runs against the Server of `test/start-sshd.sh`: `eval "$(test/start-sshd.sh)" && npm test`.
-const assert = require('node:assert/strict');
-const { readFileSync } = require('node:fs');
-const net = require('node:net');
-const { test } = require('node:test');
-const { Client, SshError } = require('..');
-
-const port = Number(process.env.SSH_TEST_PORT ?? 2222);
-const keys = process.env.SSH_TEST_KEYS ?? `${__dirname}/.tmp`;
-const base = {
-	host: '127.0.0.1',
-	port,
-	username: 'root',
-	privateKey: readFileSync(`${keys}/client_key`, 'utf8'),
-	hostKeyFingerprint: process.env.SSH_TEST_FINGERPRINT,
-};
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+// The ssh2-shaped client, run against the Server of `test/start-sshd.sh`.
+import assert from 'node:assert/strict';
+import net, { type AddressInfo } from 'node:net';
+import { test, type TestContext } from 'node:test';
+import { Client, SshError, type Channel, type ConnectConfig } from '../src/ssh2.ts';
+import { base, key, port, sleep } from './server.ts';
 
 /** A connected client, destroyed after the test. */
-async function connected(t, config = {}) {
+async function connected(t: TestContext, config: Partial<ConnectConfig> = {}) {
 	const client = new Client();
-	await new Promise((resolve, reject) => {
+	await new Promise<void>((resolve, reject) => {
 		client.once('ready', resolve).once('error', reject);
 		client.connect({ ...base, ...config });
 	});
@@ -28,8 +17,8 @@ async function connected(t, config = {}) {
 }
 
 /** The error a connection ends with. */
-function connectError(config) {
-	return new Promise((resolve, reject) => {
+function connectError(config: Partial<ConnectConfig>) {
+	return new Promise<SshError & { cause?: Error }>((resolve, reject) => {
 		const client = new Client();
 		client.once('ready', () => (client.destroy(), reject(new Error('it connected'))));
 		client.once('error', resolve);
@@ -37,21 +26,27 @@ function connectError(config) {
 	});
 }
 
-const exec = (client, command, options = {}) =>
-	new Promise((resolve, reject) => client.exec(command, options, (error, channel) => (error ? reject(error) : resolve(channel))));
+const exec = (client: Client, command: string, options = {}) =>
+	new Promise<Channel>((resolve, reject) =>
+		client.exec(command, options, (error, channel) => (error ? reject(error) : resolve(channel))),
+	);
 
 /** Everything a command writes, with how it ended. */
-function collect(channel) {
+function collect(
+	channel: Channel,
+): Promise<{ stdout: string; stderr: string; code: number | null; signal: string | null }> {
 	let stdout = '';
 	let stderr = '';
 	channel.on('data', (data) => (stdout += data));
 	channel.stderr.on('data', (data) => (stderr += data));
-	return new Promise((resolve) => channel.once('close', (code, signal) => resolve({ stdout, stderr, code, signal })));
+	return new Promise((resolve) =>
+		channel.once('close', (code: number | null, signal: string | null) => resolve({ stdout, stderr, code, signal })),
+	);
 }
 
 test('negotiates a post-quantum key exchange', async (t) => {
 	const client = await connected(t);
-	assert.match(client.kex, /^(sntrup761x25519-sha512(@openssh\.com)?|mlkem768x25519-sha256)$/u);
+	assert.match(client.kex ?? '', /^(sntrup761x25519-sha512(@openssh\.com)?|mlkem768x25519-sha256)$/u);
 });
 
 test('a command gets its input and reports its output, error output and exit code', async (t) => {
@@ -67,7 +62,9 @@ test('a command killed by a signal closes with the signal ssh2 names', async (t)
 });
 
 test('a command on a pseudo-terminal sees its size change', async (t) => {
-	const terminal = await exec(await connected(t), `sh -c 'stty size; read l; stty size'`, { pty: { rows: 24, cols: 80 } });
+	const terminal = await exec(await connected(t), `sh -c 'stty size; read l; stty size'`, {
+		pty: { rows: 24, cols: 80 },
+	});
 	let seen = '';
 	terminal.on('data', (data) => {
 		seen += data;
@@ -82,8 +79,10 @@ test('a command on a pseudo-terminal sees its size change', async (t) => {
 
 test('a stream to a Unix socket of the Server carries data both ways', async (t) => {
 	const client = await connected(t);
-	const stream = await new Promise((resolve, reject) =>
-		client.openssh_forwardOutStreamLocal('/tmp/echo.sock', (error, channel) => (error ? reject(error) : resolve(channel))),
+	const stream = await new Promise<Channel>((resolve, reject) =>
+		client.openssh_forwardOutStreamLocal('/tmp/echo.sock', (error, channel) =>
+			error ? reject(error) : resolve(channel),
+		),
 	);
 	stream.write('ping');
 	const [echo] = await Promise.all([new Promise((resolve) => stream.once('data', resolve))]);
@@ -103,32 +102,47 @@ test('a wrong host key refuses the Server', async () => {
 });
 
 test('only a synchronous true from hostVerifier trusts the Server', async (t) => {
-	for (const hostVerifier of [async () => true, () => 1, () => { throw new Error('verifier threw'); }]) {
+	// SAFETY: these verifiers break the contract on purpose.
+	for (const hostVerifier of [
+		async () => true,
+		() => 1,
+		() => {
+			throw new Error('verifier threw');
+		},
+	] as unknown as Array<(key: Buffer) => boolean>) {
 		const error = await connectError({ hostKeyFingerprint: undefined, hostVerifier });
 		assert.equal(error.code, 'HOST_KEY_REJECTED');
 	}
-	const thrown = await connectError({ hostKeyFingerprint: undefined, hostVerifier: () => { throw new Error('verifier threw'); } });
-	assert.equal(thrown.cause.message, 'verifier threw');
-	await connected(t, { hostKeyFingerprint: undefined, hostVerifier: (key) => Buffer.isBuffer(key) });
+	const thrown = await connectError({
+		hostKeyFingerprint: undefined,
+		hostVerifier: () => {
+			throw new Error('verifier threw');
+		},
+	});
+	assert.equal((thrown.cause as Error).message, 'verifier threw');
+	await connected(t, { hostKeyFingerprint: undefined, hostVerifier: (hostKey) => Buffer.isBuffer(hostKey) });
 });
 
 test('a key it cannot use throws from connect(), without the key in the message', () => {
-	for (const privateKey of [readFileSync(`${keys}/rsa_key`, 'utf8'), 'not a key', 42]) {
-		assert.throws(() => new Client().connect({ ...base, privateKey }), (error) => {
-			assert.ok(error instanceof SshError);
-			assert.equal(error.code, 'INVALID_KEY');
-			assert.doesNotMatch(error.message, /PRIVATE KEY/u);
-			return true;
-		});
+	for (const privateKey of [key('rsa_key'), 'not a key', 42]) {
+		assert.throws(
+			() => new Client().connect({ ...base, privateKey: privateKey as string }),
+			(error) => {
+				assert.ok(error instanceof SshError);
+				assert.equal(error.code, 'INVALID_KEY');
+				assert.doesNotMatch(error.message, /PRIVATE KEY/u);
+				return true;
+			},
+		);
 	}
 });
 
 test('a key as a Buffer connects', async (t) => {
-	await connected(t, { privateKey: readFileSync(`${keys}/client_key`) });
+	await connected(t, { privateKey: Buffer.from(base.privateKey) });
 });
 
 test('a refused user key reads as client-authentication', async () => {
-	const error = await connectError({ privateKey: readFileSync(`${keys}/unknown_key`, 'utf8') });
+	const error = await connectError({ privateKey: key('unknown_key') });
 	assert.deepEqual([error.code, error.level], ['CLIENT_AUTHENTICATION', 'client-authentication']);
 });
 
@@ -136,7 +150,7 @@ test('a silent Server times out the handshake', async (t) => {
 	const silent = net.createServer(() => {}).listen(0, '127.0.0.1');
 	t.after(() => silent.close());
 	await new Promise((resolve) => silent.once('listening', resolve));
-	const error = await connectError({ port: silent.address().port, readyTimeout: 500 });
+	const error = await connectError({ port: (silent.address() as AddressInfo).port, readyTimeout: 500 });
 	assert.deepEqual([error.code, error.level], ['HANDSHAKE_TIMEOUT', 'client-timeout']);
 });
 
@@ -162,8 +176,8 @@ test('unread error output counts in the limit', async (t) => {
 
 test('destroying a channel closes it once, with an unknown result', async (t) => {
 	const channel = await exec(await connected(t), 'yes');
-	const closes = [];
-	channel.on('close', (code) => closes.push(code));
+	const closes: Array<number | null> = [];
+	channel.on('close', (code: number | null) => closes.push(code));
 	channel.once('data', () => channel.destroy());
 	channel.on('data', () => {});
 	await sleep(500);
@@ -172,7 +186,7 @@ test('destroying a channel closes it once, with an unknown result', async (t) =>
 
 test('a write after the channel closed is dropped without an error', async (t) => {
 	const channel = await exec(await connected(t), 'true');
-	const errors = [];
+	const errors: Error[] = [];
 	channel.on('error', (error) => errors.push(error));
 	await collect(channel);
 	channel.write('late');
@@ -183,7 +197,7 @@ test('a write after the channel closed is dropped without an error', async (t) =
 test('destroy() emits close and no error', async () => {
 	const client = new Client();
 	await new Promise((resolve, reject) => client.once('ready', resolve).once('error', reject).connect(base));
-	const errors = [];
+	const errors: Error[] = [];
 	client.on('error', (error) => errors.push(error));
 	const closed = new Promise((resolve) => client.once('close', resolve));
 	client.destroy();

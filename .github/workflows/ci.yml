@@ -32,7 +32,6 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: 24
-          cache: npm
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
@@ -40,13 +39,22 @@ jobs:
         if: contains(matrix.target, 'musl')
       - run: cargo install cargo-zigbuild --locked
         if: contains(matrix.target, 'musl')
-      - run: npm ci
-      - run: npx napi build --platform --release --target ${{ matrix.target }} ${{ matrix.flags }} --js native.js --dts native.d.ts -- --locked
+      - run: corepack enable
+      - run: yarn install --immutable
+      - run: yarn napi build --platform --release --esm --target ${{ matrix.target }} ${{ matrix.flags }} --js native.js --dts native.d.ts -- --locked
       - uses: actions/upload-artifact@v4
         with:
           name: bindings-${{ matrix.target }}
           path: '*.node'
           if-no-files-found: error
+      # The loader and its types are the same on every target: one build keeps them.
+      - uses: actions/upload-artifact@v4
+        if: matrix.target == 'x86_64-unknown-linux-gnu'
+        with:
+          name: native-loader
+          path: |
+            native.js
+            native.d.ts
 
   audit:
     runs-on: ubuntu-latest
@@ -70,15 +78,19 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: 24
-          cache: npm
-      - run: npm ci
+      - run: corepack enable
+      - run: yarn install --immutable
       - uses: actions/download-artifact@v5
         with:
           name: bindings-x86_64-unknown-linux-gnu
+      - uses: actions/download-artifact@v5
+        with:
+          name: native-loader
+      - run: yarn typecheck && yarn lint
       - name: Test
         run: |
           eval "$(BASE='${{ matrix.server }}' test/start-sshd.sh)"
-          npm test
+          yarn test
 
   # The package as npm installs it, on Tenkai's Node image: no Rust, glibc 2.36.
   packed-install:
@@ -89,20 +101,24 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: 24
-          cache: npm
-      - run: npm ci
+      - run: corepack enable
+      - run: yarn install --immutable
       - uses: actions/download-artifact@v5
         with:
           name: bindings-x86_64-unknown-linux-gnu
+      - uses: actions/download-artifact@v5
+        with:
+          name: native-loader
       - name: Pack
         run: |
-          npx napi create-npm-dirs
+          yarn build:ts
+          yarn napi create-npm-dirs
           mv ssh.linux-x64-gnu.node npm/linux-x64-gnu/
           mkdir -p /tmp/smoke
           (cd npm/linux-x64-gnu && npm pack --pack-destination /tmp/smoke)
           npm pack --pack-destination /tmp/smoke
-          cp test/client.test.js /tmp/smoke/
-          sed -i "s|require('..')|require('@tenkai/ssh')|" /tmp/smoke/client.test.js
+          cp test/*.ts /tmp/smoke/
+          sed -i "s|'../src/index.ts'|'@tenkai/ssh'|; s|'../src/ssh2.ts'|'@tenkai/ssh/ssh2'|" /tmp/smoke/*.test.ts
       - name: Install and test on node:26-bookworm-slim
         run: |
           eval "$(test/start-sshd.sh)"
@@ -110,9 +126,9 @@ jobs:
           docker run --rm --network host -v /tmp/smoke:/smoke \
             -e SSH_TEST_PORT -e SSH_TEST_FINGERPRINT -e SSH_TEST_KEYS=/smoke/keys \
             node:26-bookworm-slim sh -euc '
-              mkdir /app && cd /app && npm init -y >/dev/null
+              mkdir /app && cd /app && npm init -y >/dev/null && npm pkg set type=module
               npm install --no-audit --no-fund /smoke/*.tgz
-              cp /smoke/client.test.js . && node --test client.test.js'
+              cp /smoke/*.ts . && node --test *.test.ts'
 
   publish:
     if: startsWith(github.ref, 'refs/tags/v')
@@ -127,13 +143,15 @@ jobs:
         with:
           node-version: 24
           registry-url: https://registry.npmjs.org
-          cache: npm
-      - run: npm ci
+      - run: corepack enable
+      - run: yarn install --immutable
       - uses: actions/download-artifact@v5
         with:
           path: artifacts
-      - run: npx napi create-npm-dirs
-      - run: npx napi artifacts
+      - run: mv artifacts/native-loader/* . && rm -r artifacts/native-loader
+      - run: yarn build:ts
+      - run: yarn napi create-npm-dirs
+      - run: yarn napi artifacts
       # Every version is a prerelease under `next` until its release-candidate dependencies are released.
       - run: npm publish --provenance --access public --tag next
         env:

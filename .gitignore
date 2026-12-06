@@ -1,6 +1,10 @@
 node_modules/
 target/
+build/
+npm/
 *.node
+native.js
+native.d.ts
+.yarn/
 test/.tmp/
 test/sshd/authorized_keys
-npm/

@@ -231,7 +231,7 @@ pub struct ConnectOptions {
 pub async fn connect(
 	options: ConnectOptions,
 	socket: Option<&Socket>,
-	host_verifier: Option<HostVerifier>,
+	#[napi(ts_arg_type = "((key: Buffer) => boolean) | undefined | null")] host_verifier: Option<HostVerifier>,
 	cancel: Option<&Cancellation>,
 ) -> Result<SshSession> {
 	let given = socket.and_then(|socket| socket.fd.lock().unwrap().take());

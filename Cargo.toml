@@ -6,10 +6,16 @@ license = "MIT"
 publish = false
 
 [lib]
+path = "native/lib.rs"
 crate-type = ["cdylib"]
 
 [dependencies]
-russh = { version = "=0.66.0", default-features = false, features = ["aws-lc-rs", "kex-mlkem", "kex-sntrup", "cipher-aes-gcm"] }
+russh = { version = "=0.66.0", default-features = false, features = [
+	"aws-lc-rs",
+	"kex-mlkem",
+	"kex-sntrup",
+	"cipher-aes-gcm",
+] }
 napi = { version = "3", features = ["async", "napi4"] }
 napi-derive = "3"
 tokio = { version = "1", features = ["full"] }
