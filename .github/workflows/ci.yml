@@ -1,0 +1,140 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: build ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Built against glibc 2.17, so the binary loads on every supported Debian and Ubuntu.
+          - { target: x86_64-unknown-linux-gnu, host: ubuntu-latest, flags: --use-napi-cross }
+          - { target: aarch64-unknown-linux-gnu, host: ubuntu-latest, flags: --use-napi-cross }
+          - { target: x86_64-unknown-linux-musl, host: ubuntu-latest, flags: -x }
+          - { target: aarch64-unknown-linux-musl, host: ubuntu-latest, flags: -x }
+          - { target: x86_64-apple-darwin, host: macos-latest, flags: '' }
+          - { target: aarch64-apple-darwin, host: macos-latest, flags: '' }
+    runs-on: ${{ matrix.host }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: mlugg/setup-zig@v2
+        if: contains(matrix.target, 'musl')
+      - run: cargo install cargo-zigbuild --locked
+        if: contains(matrix.target, 'musl')
+      - run: npm ci
+      - run: npx napi build --platform --release --target ${{ matrix.target }} ${{ matrix.flags }} --js native.js --dts native.d.ts -- --locked
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bindings-${{ matrix.target }}
+          path: '*.node'
+          if-no-files-found: error
+
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo install cargo-audit --locked
+      - run: cargo audit
+
+  test:
+    name: test against ${{ matrix.server }}
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        # OpenSSH 9.2p1 and 9.6p1 offer sntrup761x25519, 10.0p1 mlkem768x25519.
+        server: ['debian:12', 'ubuntu:24.04', 'debian:13']
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - uses: actions/download-artifact@v5
+        with:
+          name: bindings-x86_64-unknown-linux-gnu
+      - name: Test
+        run: |
+          eval "$(BASE='${{ matrix.server }}' test/start-sshd.sh)"
+          npm test
+
+  # The package as npm installs it, on Tenkai's Node image: no Rust, glibc 2.36.
+  packed-install:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - uses: actions/download-artifact@v5
+        with:
+          name: bindings-x86_64-unknown-linux-gnu
+      - name: Pack
+        run: |
+          npx napi create-npm-dirs
+          mv ssh.linux-x64-gnu.node npm/linux-x64-gnu/
+          mkdir -p /tmp/smoke
+          (cd npm/linux-x64-gnu && npm pack --pack-destination /tmp/smoke)
+          npm pack --pack-destination /tmp/smoke
+          cp test/client.test.js /tmp/smoke/
+          sed -i "s|require('..')|require('@tenkai/ssh')|" /tmp/smoke/client.test.js
+      - name: Install and test on node:26-bookworm-slim
+        run: |
+          eval "$(test/start-sshd.sh)"
+          cp -r test/.tmp /tmp/smoke/keys
+          docker run --rm --network host -v /tmp/smoke:/smoke \
+            -e SSH_TEST_PORT -e SSH_TEST_FINGERPRINT -e SSH_TEST_KEYS=/smoke/keys \
+            node:26-bookworm-slim sh -euc '
+              mkdir /app && cd /app && npm init -y >/dev/null
+              npm install --no-audit --no-fund /smoke/*.tgz
+              cp /smoke/client.test.js . && node --test client.test.js'
+
+  publish:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build, audit, test, packed-install]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+          cache: npm
+      - run: npm ci
+      - uses: actions/download-artifact@v5
+        with:
+          path: artifacts
+      - run: npx napi create-npm-dirs
+      - run: npx napi artifacts
+      # Every version is a prerelease under `next` until its release-candidate dependencies are released.
+      - run: npm publish --provenance --access public --tag next
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}

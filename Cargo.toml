@@ -1,0 +1,24 @@
+[package]
+name = "tenkai_ssh"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+russh = { version = "=0.66.0", default-features = false, features = ["aws-lc-rs", "kex-mlkem", "kex-sntrup", "cipher-aes-gcm"] }
+napi = { version = "3", features = ["async", "napi4"] }
+napi-derive = "3"
+tokio = { version = "1", features = ["full"] }
+tokio-util = "0.7"
+libc = "0.2"
+
+[build-dependencies]
+napi-build = "2"
+
+[profile.release]
+lto = true
+strip = "symbols"

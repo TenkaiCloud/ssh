@@ -1,0 +1,50 @@
+{
+  "name": "@tenkai/ssh",
+  "version": "0.1.0-next.0",
+  "description": "An SSH client for Node.js with post-quantum key exchange, over russh, shaped like ssh2's Client",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/tenkaicloud/ssh.git"
+  },
+  "keywords": ["ssh", "ssh2", "post-quantum", "mlkem", "sntrup761", "russh", "napi"],
+  "type": "commonjs",
+  "main": "lib/client.js",
+  "types": "lib/client.d.ts",
+  "exports": {
+    ".": {
+      "types": "./lib/client.d.ts",
+      "default": "./lib/client.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": ["lib", "native.js", "native.d.ts"],
+  "engines": {
+    "node": ">= 20"
+  },
+  "os": ["linux", "darwin"],
+  "napi": {
+    "binaryName": "ssh",
+    "packageName": "@tenkai/ssh",
+    "targets": [
+      "x86_64-unknown-linux-gnu",
+      "aarch64-unknown-linux-gnu",
+      "x86_64-unknown-linux-musl",
+      "aarch64-unknown-linux-musl",
+      "x86_64-apple-darwin",
+      "aarch64-apple-darwin"
+    ]
+  },
+  "scripts": {
+    "build": "napi build --platform --release --js native.js --dts native.d.ts",
+    "build:debug": "napi build --platform --js native.js --dts native.d.ts",
+    "test": "node --test test/",
+    "prepublishOnly": "napi prepublish -t npm --no-gh-release",
+    "artifacts": "napi artifacts",
+    "version": "napi version"
+  },
+  "devDependencies": {
+    "@napi-rs/cli": "3.11.1",
+    "@types/node": "^24.0.0"
+  }
+}
