@@ -1,6 +1,6 @@
 # @tenkai/ssh
 
-An SSH client for Node.js with hybrid post-quantum key exchange, built on [russh](https://github.com/Eugeny/russh). It exposes a promise-based ESM API from `@tenkai/ssh` and an [ssh2](https://github.com/mscdex/ssh2)-shaped `Client` from `@tenkai/ssh/ssh2`.
+An SSH client for Node.js with hybrid post-quantum key exchange, built on [russh](https://github.com/Eugeny/russh) for [Tenkai](https://tenkai.cloud) and limited to what Tenkai needs (see [Scope and limitations](#scope-and-limitations)). It exposes a promise-based ESM API from `@tenkai/ssh` and an [ssh2](https://github.com/mscdex/ssh2)-shaped `Client` from `@tenkai/ssh/ssh2`.
 
 ## Post-quantum key exchange
 
@@ -113,7 +113,9 @@ client.connect({
 
 ## Scope and limitations
 
-This package is intentionally narrow:
+This package is the SSH client of [Tenkai](https://tenkai.cloud), which uses it to run commands and reach the Docker socket on the servers it manages. Its scope is what Tenkai needs, and it stays that way: support for other keys, authentication methods, platforms or protocols is out of scope, so please do not open issues or pull requests to add them. Bug reports and fixes within this scope are welcome.
+
+In practice:
 
 - **Keys:** Unencrypted OpenSSH Ed25519 user keys and Ed25519 host keys only. Passing any other key format (including RSA, ECDSA, or encrypted keys) fails with `INVALID_KEY` before opening a connection.
 - **Authentication:** Public-key authentication only. No password, keyboard-interactive, or SSH agent authentication.
