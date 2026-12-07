@@ -1,0 +1,55 @@
+name: release
+
+# Started by hand from the Actions tab. Every version is a prerelease under `next` for now, so pass
+# `--preRelease=next` (or an explicit version such as `0.1.0-next.1`). Publishing goes through npm's trusted
+# publishing: no token is stored here.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'release-it arguments: `--preRelease=next`, an increment, or an explicit version such as 0.1.0-next.1'
+        required: true
+        default: '--preRelease=next'
+
+permissions:
+  contents: write
+  id-token: write
+
+jobs:
+  checks:
+    uses: ./.github/workflows/ci.yml
+
+  release:
+    needs: checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          # Its automatic cache would run the global Yarn 1; the second setup-node caches with Corepack's Yarn.
+          package-manager-cache: false
+          registry-url: https://registry.npmjs.org
+      - run: corepack enable
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: yarn
+      - run: yarn install --immutable
+      # The binaries and the loader that `checks` built and tested in this run.
+      - uses: actions/download-artifact@v5
+        with:
+          path: artifacts
+      - run: mv artifacts/native-loader/* . && rm -r artifacts/native-loader
+      - run: yarn build:ts
+      - name: git config
+        run: |
+          git config user.name "${GITHUB_ACTOR}"
+          git config user.email "${GITHUB_ACTOR}@users.noreply.github.com"
+      # Bumps the version, moves the binaries into the platform packages, then commits, tags, publishes the
+      # platform packages and the package with provenance, and creates the GitHub release.
+      - run: yarn release --ci ${{ inputs.version }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
