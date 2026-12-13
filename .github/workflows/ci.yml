@@ -79,11 +79,12 @@ jobs:
       - run: cargo audit
 
   test:
-    name: test against ${{ matrix.server }}
+    name: test Node ${{ matrix.node }} against ${{ matrix.server }}
     needs: build
     strategy:
       fail-fast: false
       matrix:
+        node: [24, 26]
         # OpenSSH 9.2p1 and 9.6p1 offer sntrup761x25519, 10.0p1 mlkem768x25519.
         server: ['debian:12', 'ubuntu:24.04', 'debian:13']
     runs-on: ubuntu-latest
@@ -91,13 +92,16 @@ jobs:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
         with:
-          node-version: 24
+          node-version: ${{ matrix.node }}
           # Its automatic cache would run the global Yarn 1; the second setup-node caches with Corepack's Yarn.
           package-manager-cache: false
+      # Node stopped bundling Corepack in 25.
+      - if: matrix.node == 26
+        run: npm install --global corepack@0.37.0
       - run: corepack enable
       - uses: actions/setup-node@v5
         with:
-          node-version: 24
+          node-version: ${{ matrix.node }}
           cache: yarn
       - run: yarn install --immutable
       - uses: actions/download-artifact@v5
@@ -153,5 +157,7 @@ jobs:
             -e SSH_TEST_PORT -e SSH_TEST_FINGERPRINT -e SSH_TEST_KEYS=/smoke/keys \
             node:26-bookworm-slim sh -euc '
               mkdir /app && cd /app && npm init -y >/dev/null && npm pkg set type=module
-              npm install --no-audit --no-fund /smoke/*.tgz
-              cp /smoke/*.ts . && node --test *.test.ts'
+              npm install --no-audit --no-fund --ignore-scripts /smoke/*.tgz typescript@6 @types/node@24
+              cp /smoke/*.ts .
+              ./node_modules/.bin/tsc --strict --noEmit --module nodenext --target esnext --types node --allowImportingTsExtensions *.test.ts
+              node --test *.test.ts'

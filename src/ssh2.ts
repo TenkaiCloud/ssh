@@ -1,10 +1,9 @@
-// @tenkaicloud/ssh/ssh2: the client of @tenkaicloud/ssh shaped like ssh2's `Client`, so it replaces ssh2 without changing
-// its callers. New code should use the promise API of `@tenkaicloud/ssh`.
+// @tenkaicloud/ssh/ssh2: a subset of ssh2's `Client`. New code should use the promise API of `@tenkaicloud/ssh`.
 //
 // What it keeps from ssh2:
 // - 'ready', then 'error' and 'close' when the session ends badly; only 'close' after `destroy()` or `end()`;
 // - a key it cannot use throws from `connect()`, before any connection;
-// - `exec(command, [options], callback)` and `openssh_forwardOutStreamLocal(path, callback)`, with channels that
+// - `exec`, `forwardOut` and `openssh_forwardOutStreamLocal`, with channels that
 //   emit 'data', `stderr` 'data', 'exit', and 'close' with the exit code and signal;
 // - `level: 'client-authentication'` and `'client-timeout'` on errors, and ssh2's messages for a host key and a
 //   timeout.
@@ -17,10 +16,7 @@ export { Channel, SshError };
 
 export type ConnectConfig = Omit<ConnectOptions, 'signal'>;
 
-/**
- * Typed as `@types/ssh2` types it, so ssh2's callers compile unchanged: when `error` is set, the channel did not open
- * and `channel` is undefined.
- */
+/** As in ssh2, check `error` first: if it is set, the channel did not open and is undefined. */
 export type ChannelCallback = (error: Error | undefined, channel: Channel) => void;
 
 export interface ExecOptions {
@@ -32,7 +28,6 @@ export interface ExecOptions {
 export class Client extends EventEmitter {
 	#session: Session | null = null;
 	#abort: AbortController | null = null;
-	#closed = false;
 
 	/** The key exchange of the session, such as `mlkem768x25519-sha256`; null before 'ready'. */
 	get kex(): string | null {
@@ -40,7 +35,7 @@ export class Client extends EventEmitter {
 	}
 
 	/** Throws `INVALID_KEY` at once for a key it cannot use; every other failure comes as 'error', then 'close'. */
-	connect(config: ConnectConfig): void {
+	connect(config: ConnectConfig): this {
 		try {
 			privateKeyOf(config.privateKey);
 		} catch (error) {
@@ -50,61 +45,60 @@ export class Client extends EventEmitter {
 			throw error;
 		}
 
-		// A client connects again after it closed, as ssh2's does.
+		// Only this attempt may emit events, even if a previous session is still closing.
+		if (this.#abort && !this.#abort.signal.aborted) {
+			this.#abort.abort();
+			this.#session?.destroy();
+		}
+
 		this.#session = null;
-		this.#closed = false;
 		const abort = new AbortController();
 		this.#abort = abort;
 		// Events leave the promise chain, so a listener that throws is an uncaught exception, as with ssh2.
 		connect({ ...config, signal: abort.signal }).then(
 			(session) => {
-				if (this.#closed || abort.signal.aborted) {
+				if (abort.signal.aborted) {
 					session.destroy();
 
 					return;
 				}
 
 				this.#session = session;
-				void session.closed.then((error) =>
-					setImmediate(() => {
-						if (error) {
-							this.emit('error', error);
-						}
-
-						this.#emitClose();
-					}),
-				);
+				void session.closed.then((error) => setImmediate(() => this.#close(abort, error)));
 				// `destroy()` or `end()` may come before 'ready' does: then the client only closes.
 				setImmediate(() => {
-					if (!this.#closed && !abort.signal.aborted) {
+					if (this.#abort === abort && !abort.signal.aborted) {
 						this.emit('ready');
 					}
 				});
 			},
-			(error: Error) =>
-				setImmediate(() => {
-					if (!this.#closed) {
-						this.emit('error', error);
-						this.#emitClose();
-					}
-				}),
+			(error: Error) => setImmediate(() => this.#close(abort, error)),
 		);
+
+		return this;
 	}
 
-	exec(command: string, callback: ChannelCallback): void;
-	exec(command: string, options: ExecOptions, callback: ChannelCallback): void;
-	exec(command: string, optionsOrCallback: ExecOptions | ChannelCallback, maybeCallback?: ChannelCallback): void {
+	exec(command: string, callback: ChannelCallback): this;
+	exec(command: string, options: ExecOptions, callback: ChannelCallback): this;
+	exec(command: string, optionsOrCallback: ExecOptions | ChannelCallback, maybeCallback?: ChannelCallback): this {
 		const [options, callback] =
 			// oxlint-disable-next-line anti-slop/no-runtime-typeof -- tells ssh2's overloads of `exec()` apart.
 			typeof optionsOrCallback === 'function' ? [{}, optionsOrCallback] : [optionsOrCallback, maybeCallback];
 
 		const pty = options.pty ? { rows: options.pty.rows ?? 24, cols: options.pty.cols ?? 80 } : undefined;
-		this.#open((session) => session.spawn(command, { pty }), callback);
+
+		return this.#open((session) => session.spawn(command, { pty }), callback);
+	}
+
+	/** Opens a TCP stream from the SSH server. The source identifies the originator to the server. */
+	// oxlint-disable-next-line boringnode/max-params -- ssh2's forwardOut takes five positional arguments.
+	forwardOut(sourceAddress: string, sourcePort: number, host: string, port: number, callback: ChannelCallback): this {
+		return this.#open((session) => session.openTcpSocket(host, port, { sourceAddress, sourcePort }), callback);
 	}
 
 	/** Opens a stream to a Unix socket of the Server, such as `/var/run/docker.sock`. */
-	openssh_forwardOutStreamLocal(socketPath: string, callback: ChannelCallback): void {
-		this.#open((session) => session.openUnixSocket(socketPath), callback);
+	openssh_forwardOutStreamLocal(socketPath: string, callback: ChannelCallback): this {
+		return this.#open((session) => session.openUnixSocket(socketPath), callback);
 	}
 
 	#open(open: (session: Session) => Promise<Channel>, callback?: ChannelCallback) {
@@ -119,11 +113,12 @@ export class Client extends EventEmitter {
 		if (!session) {
 			process.nextTick(fail, new SshError('NOT_CONNECTED', 'Not connected'));
 
-			return;
+			return this;
 		}
 
 		open(session).then(
-			(channel) => setImmediate(callback, undefined, channel),
+			// Let callers attach error handlers before the first native read completes.
+			(channel) => process.nextTick(callback, undefined, channel),
 			async (error: Error) => {
 				// As ssh2: the connection reports its end before a channel the end refused.
 				if (error instanceof SshError && error.code === 'CONNECTION_LOST') {
@@ -135,10 +130,12 @@ export class Client extends EventEmitter {
 				setImmediate(fail, error);
 			},
 		);
+
+		return this;
 	}
 
 	/** Disconnects politely, then cuts the connection after 2 s. */
-	end(): void {
+	end(): this {
 		this.#abort?.abort();
 
 		if (this.#session) {
@@ -146,21 +143,31 @@ export class Client extends EventEmitter {
 		} else {
 			this.destroy();
 		}
+
+		return this;
 	}
 
 	/** Cuts the connection at once. */
-	destroy(): void {
+	destroy(): this {
 		this.#abort?.abort();
 		this.#session?.destroy();
 
-		if (!this.#session) {
-			this.#emitClose();
+		if (!this.#session && this.#abort) {
+			this.#close(this.#abort, null);
 		}
+
+		return this;
 	}
 
-	#emitClose() {
-		if (!this.#closed) {
-			this.#closed = true;
+	#close(abort: AbortController, error: Error | null) {
+		if (this.#abort === abort && error && !abort.signal.aborted) {
+			this.emit('error', error);
+		}
+
+		// An error listener can reconnect synchronously.
+		if (this.#abort === abort) {
+			this.#abort = null;
+			this.#session = null;
 			this.emit('close');
 		}
 	}

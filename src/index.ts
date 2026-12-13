@@ -1,3 +1,4 @@
+import { isIP, type Socket } from 'node:net';
 import { Readable } from 'node:stream';
 import {
 	aborted,
@@ -23,7 +24,6 @@ import {
 //   const docker = await session.openUnixSocket('/var/run/docker.sock')
 //
 // `@tenkaicloud/ssh/ssh2` offers the same client shaped like ssh2's `Client`.
-import type { Socket } from 'node:net';
 
 export { Channel, SshError };
 
@@ -80,8 +80,17 @@ export interface SpawnOptions {
 	signal?: AbortSignal;
 }
 
+export interface TcpSocketOptions {
+	/** Originator address reported to the SSH server. Default `127.0.0.1`. */
+	sourceAddress?: string;
+	/** Originator port reported to the SSH server. Default 0. */
+	sourcePort?: number;
+	/** Aborts the open, then destroys the channel. */
+	signal?: AbortSignal;
+}
+
 export interface ExecOptions extends SpawnOptions {
-	/** What the command reads on stdin, which then ends. Without it, stdin ends at once. */
+	/** What the command reads on stdin. Once started, the command owns the stream and destroys it on exit. */
 	input?: string | Uint8Array | Readable;
 	/** Output kept of stdout and of stderr each; the rest is read and dropped, and `truncated` is set. */
 	maxOutputBytes?: number;
@@ -201,19 +210,26 @@ export class Session {
 		channel.stderr.on('data', (chunk: Buffer) => stderr.append(chunk));
 		let inputError: unknown;
 
+		const onInputError = (error: Error) => {
+			inputError = error;
+			channel.destroy();
+		};
+
 		if (input === undefined) {
 			channel.end();
 		} else if (!(input instanceof Readable)) {
 			channel.end(input);
 		} else {
-			input.once('error', (error) => {
-				inputError = error;
-				channel.destroy();
-			});
+			input.once('error', onInputError);
 			input.pipe(channel);
 		}
 
 		const exit = await channel.exit;
+
+		if (input instanceof Readable) {
+			input.off('error', onInputError);
+			input.destroy();
+		}
 
 		if (signal?.aborted) {
 			throw aborted();
@@ -235,12 +251,45 @@ export class Session {
 
 	/** Opens a stream to a Unix socket of the Server, such as `/var/run/docker.sock`. */
 	async openUnixSocket(path: string, options: { signal?: AbortSignal } = {}): Promise<Channel> {
-		return this.#channel((cancel) => this.#session.openStreamLocal(path, cancel), options.signal);
+		return this.#channel((cancel) => this.#session.openStreamLocal(path, cancel), options.signal, this.closed);
 	}
 
-	async #channel(open: (cancel: native.Cancellation) => Promise<native.SshChannel>, signal?: AbortSignal) {
+	/** Opens a TCP stream to `host:port` from the SSH server (`direct-tcpip`). */
+	async openTcpSocket(host: string, port: number, options: TcpSocketOptions = {}): Promise<Channel> {
+		const { sourceAddress = '127.0.0.1', sourcePort = 0, signal } = options;
+
+		// oxlint-disable-next-line anti-slop/no-runtime-typeof -- validate JavaScript calls before N-API conversion.
+		if (typeof host !== 'string' || !host.trim() || host.includes('\0')) {
+			throw new SshError('INVALID_ARGUMENT', 'The destination host must be a non-empty name or IP address');
+		}
+
+		if (!isIP(sourceAddress)) {
+			throw new SshError('INVALID_ARGUMENT', 'The source address must be an IP address');
+		}
+
+		// N-API converts numbers to unsigned integers, so 22.5 would silently connect to port 22.
+		if (!Number.isInteger(port) || port < 1 || port > 65535) {
+			throw new SshError('INVALID_ARGUMENT', 'The destination port must be an integer from 1 to 65535');
+		}
+
+		if (!Number.isInteger(sourcePort) || sourcePort < 0 || sourcePort > 65535) {
+			throw new SshError('INVALID_ARGUMENT', 'The source port must be an integer from 0 to 65535');
+		}
+
+		return this.#channel(
+			(cancel) => this.#session.openDirectTcpip(host, port, sourceAddress, sourcePort, cancel),
+			signal,
+			this.closed,
+		);
+	}
+
+	async #channel(
+		open: (cancel: native.Cancellation) => Promise<native.SshChannel>,
+		signal?: AbortSignal,
+		socketSession?: Promise<SshError | null>,
+	) {
 		const opened = await cancellable(signal, open);
-		const channel = new Channel(opened);
+		const channel = new Channel(opened, socketSession);
 
 		// The open answered, but its answer waited for the event loop while the signal aborted.
 		if (signal?.aborted) {

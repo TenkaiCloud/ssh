@@ -7,6 +7,7 @@
 //   const session = await connect({ host, port, username, privateKey, ... }, socket?, hostVerifier?, cancel?)
 //   const channel = await session.openExec(command, pty?, cancel?)
 //   const socket  = await session.openStreamLocal('/var/run/docker.sock', cancel?)
+//   const tcp     = await session.openDirectTcpip(host, port, sourceAddress, sourcePort, cancel?)
 //   channel.read() / write() / eof() / resize() / close();  session.closed() / close() / destroy()
 //
 // Every failure message starts with a code that the JS side moves to `error.code`:
@@ -402,6 +403,7 @@ pub struct SshSession {
 enum Open {
 	Exec { command: String, pty: Option<TerminalSize> },
 	StreamLocal { path: String },
+	DirectTcpIp { host: String, port: u32, source_address: String, source_port: u32 },
 }
 
 #[napi]
@@ -433,6 +435,19 @@ impl SshSession {
 	#[napi]
 	pub async fn open_stream_local(&self, path: String, cancel: Option<&Cancellation>) -> Result<SshChannel> {
 		self.open(Open::StreamLocal { path }, cancel).await
+	}
+
+	/// Asks the Server to connect to `host:port` over a `direct-tcpip` channel.
+	#[napi]
+	pub async fn open_direct_tcpip(
+		&self,
+		host: String,
+		port: u32,
+		source_address: String,
+		source_port: u32,
+		cancel: Option<&Cancellation>,
+	) -> Result<SshChannel> {
+		self.open(Open::DirectTcpIp { host, port, source_address, source_port }, cancel).await
 	}
 
 	/// Ends the session politely: the Server gets 2 s to see the disconnect and the session to end, then `destroy()`.
@@ -555,6 +570,9 @@ async fn open_channel(
 		match &open {
 			Open::Exec { .. } => handle.channel_open_session().await,
 			Open::StreamLocal { path } => handle.channel_open_direct_streamlocal(path.clone()).await,
+			Open::DirectTcpIp { host, port, source_address, source_port } => {
+				handle.channel_open_direct_tcpip(host, *port, source_address, *source_port).await
+			}
 		}
 	};
 	let mut channel = allocate.await.map_err(|e| channel_failure(handle, e))?;

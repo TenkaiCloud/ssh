@@ -1,8 +1,11 @@
 // The promise API, run against the Server of `test/start-sshd.sh`.
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
+import { once } from 'node:events';
 import net, { type AddressInfo } from 'node:net';
-import { Readable } from 'node:stream';
+import { Readable, Writable } from 'node:stream';
+import { text } from 'node:stream/consumers';
+import { finished, pipeline } from 'node:stream/promises';
 import { test, type TestContext } from 'node:test';
 import { connect, generateEd25519KeyPair, SshError, type ConnectOptions } from '../src/index.js';
 import { base, classicalPort, fingerprintOf, key, sleep } from './server.js';
@@ -49,6 +52,21 @@ test('exec reads its input from a stream', async (t) => {
 	const connected = await session(t);
 	const result = await connected.exec('wc -c', { input });
 	assert.equal(result.stdout.trim(), String(2 << 20));
+});
+
+test('exec releases a streaming input when the command exits without reading it', async (t) => {
+	const connected = await session(t);
+
+	const input = new Readable({
+		read() {
+			this.push(Buffer.alloc(65536));
+		},
+	});
+
+	const result = await connected.exec('true', { input });
+	assert.equal(result.exitCode, 0);
+	assert.equal(input.destroyed, true);
+	assert.equal(input.listenerCount('error'), 0);
 });
 
 test('exec reports the signal that ended a command', async (t) => {
@@ -146,6 +164,126 @@ test('a Unix socket of the Server carries data both ways', async (t) => {
 	assert.equal(String(echoed), 'ping');
 });
 
+test('openTcpSocket reads the response after ending its writable side', { timeout: 5000 }, async (t) => {
+	const connected = await session(t);
+	await using socket = await connected.openTcpSocket('127.0.0.1', 8080, { sourcePort: 65535 });
+	// The server runs wc -c, which only answers after EOF.
+	socket.end('hello');
+	const response = await text(socket);
+	assert.equal(response, '5\n');
+	await socket.exit;
+	assert.equal(socket.endReason, 'closed');
+	await finished(socket);
+});
+
+test('openTcpSocket fails a slow pipeline on overflow without blocking exec', { timeout: 10000 }, async (t) => {
+	const connected = await session(t, { maxUnreadBytes: 1 << 20 });
+	const socket = await connected.openTcpSocket('127.0.0.1', 8081);
+
+	const slow = new Writable({
+		highWaterMark: 1,
+		write(_chunk, _encoding, done) {
+			setTimeout(done, 100);
+		},
+	});
+
+	const failed = assert.rejects(pipeline(socket, slow), { name: 'SshError', code: 'CHANNEL_OVERFLOW' });
+	const other = await connected.exec('echo other');
+	assert.equal(other.stdout, 'other\n');
+	await failed;
+	assert.equal(socket.endReason, 'overflow');
+	assert.equal(slow.writableFinished, false);
+});
+
+test(
+	'destroying the session interrupts both sockets without reporting a remote failure',
+	{ timeout: 5000 },
+	async (t) => {
+		const connected = await session(t);
+		const tcp = await connected.openTcpSocket('127.0.0.1', 8080);
+		const unix = await connected.openUnixSocket('/tmp/echo.sock');
+		const reads = [tcp, unix].map((socket) => assert.rejects(text(socket), { code: 'ERR_STREAM_PREMATURE_CLOSE' }));
+		connected.destroy();
+		await Promise.all(reads);
+	},
+);
+
+async function proxiedSession(t: TestContext) {
+	const proxy = net.createServer().listen(0, '127.0.0.1');
+	t.after(() => proxy.close());
+	await once(proxy, 'listening');
+	// SAFETY: the proxy listens on a TCP port.
+	const { port } = proxy.address() as AddressInfo;
+	const connecting = session(t, { port });
+	const client = await new Promise<net.Socket>((resolve) => proxy.once('connection', resolve));
+	const server = net.connect(base.port, base.host);
+	t.after(() => {
+		client.destroy();
+		server.destroy();
+	});
+	client.pipe(server).pipe(client);
+	const connected = await connecting;
+
+	return { connected, server, client };
+}
+
+test('losing the SSH connection interrupts both sockets with CONNECTION_LOST', { timeout: 5000 }, async (t) => {
+	const { connected, client } = await proxiedSession(t);
+	const tcp = await connected.openTcpSocket('127.0.0.1', 8080);
+	const unix = await connected.openUnixSocket('/tmp/echo.sock');
+	const reads = [tcp, unix].map((socket) => assert.rejects(text(socket), { code: 'CONNECTION_LOST' }));
+	client.destroy();
+	await Promise.all(reads);
+});
+
+test('openTcpSocket aborts while the server reply is pending', { timeout: 5000 }, async (t) => {
+	const { connected, server } = await proxiedSession(t);
+
+	// Hold the server's confirmation until the caller gives up.
+	server.pause();
+	const controller = new AbortController();
+	const opening = connected.openTcpSocket('127.0.0.1', 8080, { signal: controller.signal });
+	await once(server, 'readable');
+	controller.abort();
+	await assert.rejects(opening, { code: 'ABORTED' });
+	server.resume();
+	const result = await connected.exec('echo reused');
+	assert.equal(result.stdout, 'reused\n');
+});
+
+test('aborting openTcpSocket closes the forwarded stream', { timeout: 5000 }, async (t) => {
+	const connected = await session(t);
+	const controller = new AbortController();
+	await using socket = await connected.openTcpSocket('localhost', 8080, { signal: controller.signal });
+	controller.abort();
+	await socket.exit;
+	assert.equal(socket.endReason, 'destroyed');
+	await assert.rejects(connected.openTcpSocket('localhost', 8080, { signal: controller.signal }), { code: 'ABORTED' });
+});
+
+test('openTcpSocket distinguishes invalid arguments from server refusals', async (t) => {
+	const connected = await session(t);
+
+	await assert.rejects(connected.openTcpSocket('', 8080), { code: 'INVALID_ARGUMENT' });
+	await assert.rejects(connected.openTcpSocket('localhost', 8080, { sourceAddress: 'invalid' }), {
+		code: 'INVALID_ARGUMENT',
+	});
+
+	for (const port of [0, -1, 8080.5, 65536, NaN]) {
+		await assert.rejects(connected.openTcpSocket('127.0.0.1', port), {
+			code: 'INVALID_ARGUMENT',
+			message: /destination port/u,
+		});
+	}
+
+	for (const sourcePort of [-1, 0.5, 65536, NaN]) {
+		await assert.rejects(connected.openTcpSocket('127.0.0.1', 8080, { sourcePort }), {
+			code: 'INVALID_ARGUMENT',
+			message: /source port/u,
+		});
+	}
+});
+
 test('a channel nobody reads closes on overflow without holding the others', async (t) => {
 	const connected = await session(t, { maxUnreadBytes: 1 << 20 });
 	const unread = await connected.spawn('yes');
@@ -168,13 +306,17 @@ test('a socket of Node can be handed over', async (t) => {
 
 test('close() ends the session cleanly, and await using closes it', async () => {
 	let closed;
+	let socket;
 	{
 		await using connected = await connect(base);
+		socket = await connected.openTcpSocket('127.0.0.1', 8080);
 		closed = connected.closed;
 	}
 
 	const reason = await closed;
 	assert.equal(reason, null);
+	await socket.exit;
+	await assert.rejects(finished(socket), { code: 'ERR_STREAM_PREMATURE_CLOSE' });
 });
 
 test('OpenSSH authenticates a fresh Ed25519 pair generated by the client', async (t) => {
@@ -294,6 +436,7 @@ test('the exit of a command without output settles with nobody reading', { timeo
 	const channel = await connected.spawn('true');
 	const exit = await channel.exit;
 	assert.deepEqual(exit, { exitCode: 0, signal: null });
+	await finished(channel);
 });
 
 test("the Server's EOF ends the error output too", { timeout: 5000 }, async (t) => {

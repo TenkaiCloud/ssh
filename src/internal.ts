@@ -13,9 +13,11 @@ const codes = [
 	'CLIENT_AUTHENTICATION',
 	'WEAK_KEX',
 	'INVALID_KEY',
+	'INVALID_ARGUMENT',
 	'KEY_GENERATION_FAILED',
 	'ABORTED',
 	'CHANNEL_FAILED',
+	'CHANNEL_OVERFLOW',
 	'CONNECTION_LOST',
 	'NOT_CONNECTED',
 ] as const;
@@ -235,9 +237,8 @@ type WriteCallback = (error?: Error | null) => void;
  * Server when `push()` returns false: a channel nobody reads must not hold the session. The binding counts what
  * waits unread and closes the channel past `maxUnreadBytes`.
  *
- * The binding ends a channel once (`ended()`), and this stream follows that end: 'close' comes exactly once, after
- * 'end', with the exit code and signal, or nulls when the result is unknown: the Server closed it without an exit
- * status, it was destroyed here, it overflowed, or the session ended.
+ * The binding ends a channel once (`ended()`). A clean 'close' follows 'end'. Forwarded sockets report an overflow
+ * or session loss before EOF as an error. Commands report an unknown result with a null exit code and signal.
  */
 export class Channel extends Duplex {
 	/** Error output. Its `readableLength` is what waits unread, which the limit holds. */
@@ -247,6 +248,7 @@ export class Channel extends Duplex {
 	/** Why the channel ended, once it did. */
 	endReason: EndReason | null = null;
 	#channel: NativeChannel;
+	#socketSession?: Promise<SshError | null>;
 	#exitCode: number | null = null;
 	#exitSignal: string | null = null;
 	#pumping = false;
@@ -262,9 +264,10 @@ export class Channel extends Duplex {
 	#closeEmitted = false;
 	#destroyedWhileEnding: (() => void) | null = null;
 
-	constructor(channel: NativeChannel) {
+	constructor(channel: NativeChannel, socketSession?: Promise<SshError | null>) {
 		super({ allowHalfOpen: true, emitClose: false, autoDestroy: false });
 		this.#channel = channel;
+		this.#socketSession = socketSession;
 		this.exit = new Promise((resolve) => {
 			this.once('close', (exitCode: number | null, signal: string | null) => resolve({ exitCode, signal }));
 		});
@@ -313,7 +316,7 @@ export class Channel extends Duplex {
 		const reason = await this.#reason;
 		this.endReason = this.#overflowed ? 'overflow' : endReasonOf(reason);
 		this.#pumping = false;
-		this.#finish();
+		await this.#finish();
 	}
 
 	/** Hands one event of the binding to the streams; true when stdout is full. */
@@ -361,29 +364,49 @@ export class Channel extends Duplex {
 	}
 
 	/** As ssh2: the readable ends ('end' once read), the writable ends, then 'close' with the exit code, once. */
-	#finish() {
+	async #finish() {
 		if (this.#finishing) {
 			return;
 		}
 
 		this.#finishing = true;
 
+		// Only SSH EOF completes a socket read. Commands have an independent exit status.
 		if (!this.#eof && !this.destroyed) {
-			this.#eof = true;
-			this.push(null);
+			if (!this.#socketSession) {
+				this.push(null);
+			} else if (this.endReason === 'overflow') {
+				this.destroy(new SshError('CHANNEL_OVERFLOW', 'Unread socket data exceeded maxUnreadBytes'));
+			} else if (this.endReason === 'session') {
+				// Session.closed supplies the remote error, or null for a local shutdown.
+				const error = await this.#socketSession;
+				this.destroy(error ?? undefined);
+			} else {
+				this.destroy(new SshError('CHANNEL_FAILED', 'The server closed the forwarded socket before EOF'));
+			}
 		}
 
 		// An overflow dropped output, and a destroy stopped listening: the result is unknown, whatever came before.
 		const unknown = this.destroyed || this.endReason === 'overflow';
 		this.#endStderr();
 
-		const close = () => {
-			if (!this.writableEnded && !this.destroyed) {
-				this.end();
+		const emitClose = () => {
+			this.#closeEmitted = true;
+
+			// Mark a completed Duplex closed for finished() callers arriving after our custom 'close'.
+			if (this.readableEnded) {
+				this.destroy();
 			}
 
-			this.#closeEmitted = true;
 			this.emit('close', unknown ? null : this.#exitCode, unknown ? null : this.#exitSignal);
+		};
+
+		const close = () => {
+			if (this.destroyed || this.writableFinished) {
+				emitClose();
+			} else {
+				this.end(emitClose);
+			}
 		};
 
 		// As ssh2, 'close' follows 'end', even for a reader that resumes late: its output waits in the readable.
@@ -466,9 +489,12 @@ export class Channel extends Duplex {
 
 	// The binding ends the channel; `ended()` then drives the one 'close'.
 	override _destroy(error: Error | null, callback: WriteCallback) {
-		this.#destroyedWhileEnding?.();
-		this.stderr.destroy();
-		this.#channel.close().catch(() => {});
+		if (!this.#closeEmitted) {
+			this.#destroyedWhileEnding?.();
+			this.stderr.destroy();
+			this.#channel.close().catch(() => {});
+		}
+
 		callback(error);
 	}
 

@@ -72,9 +72,10 @@ const { publicKey, privateKey }: Ed25519KeyPair = generateEd25519KeyPair();
 - `connect(options)` connects, authenticates, and resolves to a `Session`. It accepts `signal` (`AbortSignal`) and rejects with `SshError`. An unusable key rejects with `INVALID_KEY` before any connection is opened.
 - `session.kex` returns the negotiated key exchange algorithm.
 - `session.closed` is a `Promise<SshError | null>` that never rejects: it resolves to `null` after a local `close()` or `destroy()`, or to an `SshError` (`CONNECTION_LOST`) if the session ends unexpectedly.
-- `session.exec(command, { input, maxOutputBytes, pty, signal })` runs a command to completion and resolves to `{ stdout, stderr, exitCode, signal, truncated }`. Non-zero exit codes resolve rather than reject. `input` may be a `string`, `Uint8Array`, or `Readable` (when omitted, stdin closes immediately). `maxOutputBytes` caps stdout and stderr individually and sets `truncated: true` if output was dropped. `exitCode: null` (with `signal: null`) means the outcome is unknown, such as when the session dropped.
+- `session.exec(command, { input, maxOutputBytes, pty, signal })` runs a command to completion and resolves to `{ stdout, stderr, exitCode, signal, truncated }`. Non-zero exit codes resolve rather than reject. `input` may be a `string`, `Uint8Array`, or `Readable` (when omitted, stdin closes immediately). Once the command starts, it owns the input stream and destroys it on exit, even if it did not read it all. `maxOutputBytes` caps stdout and stderr individually and sets `truncated: true` if output was dropped. `exitCode: null` (with `signal: null`) means the outcome is unknown, such as when the session dropped.
 - `session.spawn(command, { pty, signal })` starts a command and returns a `Channel`. Pass `pty: { rows, cols }` to allocate an `xterm-256color` pseudo-terminal.
 - `session.openUnixSocket(path, { signal })` opens a `Channel` to a Unix socket on the server, such as `/var/run/docker.sock`.
+- `session.openTcpSocket(host, port, { sourceAddress, sourcePort, signal })` opens a `Channel` to a TCP destination from the SSH server. The optional source address and port default to `127.0.0.1` and `0`.
 - `session.close()` disconnects politely and cuts the connection after 2 seconds if unanswered. `session.destroy()` cuts the connection immediately. `Session` implements `Symbol.asyncDispose`, so `await using` calls `close()` when leaving the block.
 - `connect({ sock, ... })` takes an unread Node.js `net.Socket` (connecting or connected) if you need custom DNS lookup or address filtering. The client duplicates the file descriptor and destroys the Node socket, also when `connect` fails. Node reads a socket as soon as it connects, so pause it (`sock.pause()`) before it connects if you wait for `'connect'` yourself.
 
@@ -97,7 +98,7 @@ for await (const chunk of logs) {
 
 ### ssh2-compatible client
 
-To swap out `ssh2` without rewriting existing callers, import `Client` from `@tenkaicloud/ssh/ssh2`:
+For the supported subset of `ssh2`, import `Client` from `@tenkaicloud/ssh/ssh2`. Use this module's `Channel` and `ChannelCallback` types rather than `@types/ssh2`, which describes a wider API.
 
 ```ts
 import { readFileSync } from 'node:fs';
@@ -124,7 +125,57 @@ client.connect({
 });
 ```
 
-`Client` supports `exec(command, [options], callback)`, `openssh_forwardOutStreamLocal(path, callback)`, `end()`, `destroy()`, `kex`, and `channel.setWindow(rows, cols)`. Unlike `connect()`, `client.connect()` throws `INVALID_KEY` synchronously before connecting.
+`client.connect()`, `exec(command, [options], callback)`, `forwardOut(srcIP, srcPort, dstHost, dstPort, callback)`, `openssh_forwardOutStreamLocal(path, callback)`, `end()` and `destroy()` return the client for chaining. Check the callback error before using its channel. The client also exposes `kex` and supports `channel.setWindow(rows, cols)`. Unlike `connect()`, `client.connect()` throws `INVALID_KEY` synchronously before connecting.
+
+### HTTPS over SSH
+
+`client.forwardOut` and `session.openTcpSocket` ask the SSH server to open a TCP connection (`direct-tcpip`). The server resolves the destination, so `127.0.0.1` refers to the server itself. The source IP address (IPv4 or IPv6) and port describe the originator to the server. They do not bind a local port. Ports must be integers from 1 to 65535, or 0 for an unknown source port.
+
+OpenSSH must allow local forwarding (`AllowTcpForwarding local` or `yes`). The account and key must permit forwarding to the destination, including any `PermitOpen` restrictions. The server must be able to reach the service.
+
+Each call opens one `Channel` (a Node.js `Duplex`) on the existing session. For HTTPS, let Node verify the service certificate independently of the SSH host key. Pass the service's DNS name as `servername` even when forwarding to an IP address. For example, after the client's `ready` event:
+
+```ts
+import { readFileSync } from 'node:fs';
+import https from 'node:https';
+import { text } from 'node:stream/consumers';
+import tls from 'node:tls';
+
+const ca = readFileSync('service-ca.pem');
+const body = await new Promise<string>((resolve, reject) => {
+	client.forwardOut('127.0.0.1', 0, '127.0.0.1', 8443, (error, socket) => {
+		if (error) return reject(error);
+		const createConnection = () => tls.connect({ socket, servername: 'service.example.com', ca });
+		https
+			.get('https://service.example.com:8443/health', { createConnection }, (res) => {
+				text(res).then(resolve, reject);
+			})
+			.on('error', reject);
+	});
+});
+console.log(body);
+```
+
+If the destination refuses the connection or the SSH server disallows forwarding, the open fails with `CHANNEL_FAILED`. The SSH session stays usable. Call `channel.end()` to finish writing while still reading the response, or `channel.destroy()` to close both sides. On the Promise API, aborting `signal` cancels a pending open or destroys the open channel.
+
+### Reading forwarded TCP and Unix sockets
+
+Only a remote SSH EOF ends a socket read cleanly. **Change for Unix socket users:** `openUnixSocket` and `openssh_forwardOutStreamLocal` now report interrupted reads just like TCP sockets. Attach an `error` listener as soon as the channel opens, or use `pipeline()` or async iteration and handle rejection. For HTTP and HTTPS, keep handling request errors until the body finishes. A response delimited by connection close can report `complete` even when the request failed.
+
+Pausing one channel does not throttle the server. The binding keeps draining it so other channels can progress. If the unread queue exceeds `maxUnreadBytes` (64 MiB by default), the socket emits `CHANNEL_OVERFLOW`. Before EOF, a lost session emits `CONNECTION_LOST` and a remote channel close emits `CHANNEL_FAILED`.
+
+Closing the session locally, destroying or disposing of the channel, or aborting an open socket closes it without emitting `error` or faking `end`. An unfinished read rejects with `ERR_STREAM_PREMATURE_CLOSE`. Calling `channel.end()` only finishes writing and still allows a response.
+
+A plain `pipe()` does not propagate errors or local destruction. Use `await pipeline(channel, destination)` from `node:stream/promises` for a one-way transfer. For a bidirectional tunnel to a connected TCP socket, reset the peer on any premature close, including local cancellation:
+
+```ts
+channel.on('error', console.error);
+channel.on('close', () => {
+	if (!channel.readableEnded && !peer.destroyed) peer.resetAndDestroy();
+});
+peer.on('error', () => channel.destroy());
+peer.pipe(channel).pipe(peer);
+```
 
 ## Scope and limitations
 
@@ -135,13 +186,13 @@ In practice:
 - **Keys:** Unencrypted OpenSSH Ed25519 user keys and Ed25519 host keys only. Passing any other key format (including RSA, ECDSA, or encrypted keys) fails with `INVALID_KEY` before opening a connection.
 - **Authentication:** Public-key authentication only. No password, keyboard-interactive, or SSH agent authentication.
 - **Key exchange:** A hybrid post-quantum key exchange and strict key exchange (the Terrapin mitigation) are both required. Servers without them are refused with `WEAK_KEX`.
-- **Omitted features:** No SFTP, no TCP port forwarding, no SSH agent, and no Windows support.
+- **Omitted features:** No SFTP, no reverse TCP forwarding, no SSH agent, and no Windows support.
 
 ## Differences from ssh2
 
 - **Host verification is always required.** Provide either `hostKeyFingerprint` or `hostVerifier`. `hostVerifier(key)` receives the server's Ed25519 host key as a `Buffer` in SSH wire format and trusts the server only if it returns `true` synchronously. Any other value (including a Promise) or a thrown exception refuses the server with `HOST_KEY_REJECTED` (preserving any thrown error on `error.cause`). Verification runs on the first key exchange only, matching OpenSSH and ssh2.
 - **Unread channels close instead of throttling.** A channel nobody reads never blocks other channels on the same session. If unread stdout, or unread stderr, exceeds `maxUnreadBytes` (default `64 MiB`, in bytes, or in characters on a `stderr` given `setEncoding()`), the channel closes with `exitCode: null` (`close(null)`) and `channel.endReason === 'overflow'`.
-- **`exitCode: null` / `close(null)` means the result is unknown.** `'close'` fires once, after `'end'`, with `(exitCode, signal)`. A `null` exit code (with a `null` signal) means the outcome is unknown: the session dropped, the channel was destroyed, or unread output exceeded `maxUnreadBytes`.
+- **`exitCode: null` / `close(null)` means the result is unknown.** `'close'` fires once with `(exitCode, signal)`. On a clean shutdown it follows `'end'`. A `null` exit code (with a `null` signal) means the command's outcome is unknown: the session dropped, the channel was destroyed, or unread output exceeded `maxUnreadBytes`.
 - **Resource lifetime.** `Session` and `Channel` support `await using` (`Symbol.asyncDispose`). If you do not use `await using`, call `close()` or `destroy()` explicitly: an open session holds Node's event loop until closed, and an unclosed channel stays open until its command or session ends.
 
 ## Error codes
@@ -156,9 +207,11 @@ All errors are instances of `SshError` with a `code` property:
 | `CLIENT_AUTHENTICATION` | Server rejected the user key (`level: 'client-authentication'`)                                                                                        |
 | `WEAK_KEX`              | Server offers no hybrid post-quantum key exchange, or no strict key exchange                                                                           |
 | `INVALID_KEY`           | Private key is missing, malformed, encrypted, or not Ed25519 (rejected by `connect()` or thrown synchronously by `Client.connect()` before connecting) |
+| `INVALID_ARGUMENT`      | Invalid TCP destination host, source IP address or port                                                                                                |
 | `KEY_GENERATION_FAILED` | `generateEd25519KeyPair()` could not generate or encode the key pair                                                                                   |
 | `ABORTED`               | Operation was cancelled (`name: 'AbortError'`)                                                                                                         |
-| `CHANNEL_FAILED`        | Server refused to open a channel, allocate a PTY, or start the command                                                                                 |
+| `CHANNEL_FAILED`        | Server refused to open a channel, allocate a PTY, or start a command, or closed a forwarded channel without EOF                                        |
+| `CHANNEL_OVERFLOW`      | Unread TCP or Unix socket data exceeded `maxUnreadBytes`                                                                                               |
 | `CONNECTION_LOST`       | Session ended while opening or using a channel                                                                                                         |
 | `NOT_CONNECTED`         | `@tenkaicloud/ssh/ssh2` `Client` method was called before `'ready'` or without an active session                                                       |
 

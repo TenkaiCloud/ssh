@@ -21,5 +21,6 @@ for _ in $(seq 50); do
 	if ssh-keyscan -T 1 -p "$port" 127.0.0.1 >/dev/null 2>&1; then break; fi
 	sleep 0.2
 done
+$docker exec "$name" cat /server.crt > "$tmp/server.crt"
 fingerprint="$($docker exec "$name" ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub | awk '{print $2}')"
 echo "export SSH_TEST_PORT=$port SSH_TEST_FINGERPRINT=$fingerprint SSH_TEST_CONTAINER=$name SSH_TEST_KEYS=$tmp"

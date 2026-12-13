@@ -1,7 +1,12 @@
 // The ssh2-shaped client, run against the Server of `test/start-sshd.sh`.
 import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import http from 'node:http';
+import https from 'node:https';
 import net, { type AddressInfo } from 'node:net';
+import { text } from 'node:stream/consumers';
 import { test, type TestContext } from 'node:test';
+import tls from 'node:tls';
 import { Client, SshError, type Channel, type ConnectConfig } from '../src/ssh2.js';
 import { base, fingerprintOf, key, port, sleep } from './server.js';
 
@@ -88,19 +93,82 @@ test('a command on a pseudo-terminal sees its size change', async (t) => {
 	assert.match(seen, /40 120/u);
 });
 
-test('a stream to a Unix socket of the Server carries data both ways', async (t) => {
-	const client = await connected(t);
+const unixSocket = (client: Client, path: string) =>
+	new Promise<Channel>((resolve, reject) =>
+		client.openssh_forwardOutStreamLocal(path, (error, channel) => (error ? reject(error) : resolve(channel))),
+	);
 
-	const stream = await new Promise<Channel>((resolve, reject) =>
-		client.openssh_forwardOutStreamLocal('/tmp/echo.sock', (error, channel) =>
+const forward = (client: Client, port: number) =>
+	new Promise<Channel>((resolve, reject) =>
+		client.forwardOut('127.0.0.2', 0, '127.0.0.1', port, (error, channel) =>
 			error ? reject(error) : resolve(channel),
 		),
 	);
 
+test('a stream to a Unix socket of the Server carries data both ways', async (t) => {
+	const client = await connected(t);
+	const stream = await unixSocket(client, '/tmp/echo.sock');
 	stream.write('ping');
 	const [echo] = await Promise.all([new Promise((resolve) => stream.once('data', resolve))]);
 	assert.equal(String(echo), 'ping');
 	stream.destroy();
+});
+
+test('HTTP over a Unix socket rejects a truncated response without Content-Length', { timeout: 10000 }, async (t) => {
+	const client = await connected(t, { maxUnreadBytes: 1 << 20 });
+	const socket = await unixSocket(client, '/tmp/http.sock');
+
+	const body = new Promise<void>((resolve, reject) => {
+		http
+			.get({ createConnection: () => socket }, (response) => {
+				response.on('data', () => {
+					response.pause();
+					setTimeout(() => response.resume(), 20);
+				});
+				response.on('end', resolve).on('error', reject);
+			})
+			.on('error', reject);
+	});
+
+	await assert.rejects(body, { code: 'CHANNEL_OVERFLOW' });
+});
+
+test('client.end() closes forwardOut and Unix socket streams without an error or EOF', { timeout: 5000 }, async (t) => {
+	const client = await connected(t);
+	const tcp = await forward(client, 8080);
+	const unix = await unixSocket(client, '/tmp/echo.sock');
+	tcp.resume();
+	unix.resume();
+	client.end();
+	await Promise.all([tcp.exit, unix.exit]);
+	assert.equal(tcp.readableEnded, false);
+	assert.equal(unix.readableEnded, false);
+});
+
+test('after a refused forwardOut, the same session carries verified HTTPS and exec', { timeout: 10000 }, async (t) => {
+	const client = await connected(t);
+
+	async function request(servername: string) {
+		await using socket = await forward(client, 8443);
+
+		const createConnection = () => tls.connect({ socket, servername, ca: key('server.crt') });
+
+		return await new Promise<string>((resolve, reject) => {
+			https
+				.get(`https://${servername}:8443/health`, { createConnection }, (response) => {
+					void text(response).then(resolve, reject);
+				})
+				.on('error', reject);
+		});
+	}
+
+	await assert.rejects(forward(client, 8444), { name: 'SshError', code: 'CHANNEL_FAILED' });
+	await assert.rejects(request('wrong.test'), { code: 'ERR_TLS_CERT_ALTNAME_INVALID' });
+	const body = await request('service.test');
+	assert.equal(body, 'healthy\n');
+	const command = await exec(client, 'echo reused');
+	const result = await collect(command);
+	assert.equal(result.stdout, 'reused\n');
 });
 
 test('a socket of Node can be handed over', async (t) => {
@@ -197,6 +265,34 @@ for (const stop of ['destroy', 'end'] as const) {
 		assert.deepEqual(events, []);
 	});
 }
+
+test('reconnecting on close ignores the cancelled handshake', { timeout: 5000 }, async (t) => {
+	const silent = net.createServer().listen(0, '127.0.0.1');
+	t.after(() => silent.close());
+	await once(silent, 'listening');
+	const client = new Client();
+	t.after(() => client.destroy());
+	client.once('close', () => client.connect(base));
+	const ready = once(client, 'ready');
+	// SAFETY: the silent server listens on a TCP port.
+	client.connect({ ...base, port: (silent.address() as AddressInfo).port });
+	await once(silent, 'connection');
+	client.destroy();
+	await ready;
+	const command = await exec(client, 'echo reconnected');
+	const result = await collect(command);
+	assert.equal(result.stdout, 'reconnected\n');
+});
+
+test('reconnecting immediately after end ignores the old session close', { timeout: 5000 }, async (t) => {
+	const client = await connected(t);
+	const ready = once(client, 'ready');
+	client.end().connect(base);
+	await ready;
+	const command = await exec(client, 'echo reconnected');
+	const result = await collect(command);
+	assert.equal(result.stdout, 'reconnected\n');
+});
 
 test('a silent Server times out the handshake', async (t) => {
 	const silent = net.createServer(() => {}).listen(0, '127.0.0.1');
