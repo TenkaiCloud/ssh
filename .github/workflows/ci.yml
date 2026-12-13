@@ -49,6 +49,9 @@ jobs:
           cache: yarn
       - run: yarn install --immutable
       - run: yarn napi build --platform --release --esm --target ${{ matrix.target }} ${{ matrix.flags }} --js native.js --dts native.d.ts -- --locked
+      - name: Check native key encoding against OpenSSH
+        if: matrix.target == 'x86_64-unknown-linux-gnu'
+        run: cargo test --locked --release --target ${{ matrix.target }}
       # Loads the binary a Mac user gets; the Linux x64 one runs the tests below.
       - name: Load the binary
         if: matrix.target == 'aarch64-apple-darwin'

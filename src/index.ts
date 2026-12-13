@@ -29,6 +29,17 @@ export { Channel, SshError };
 
 export type { EndReason, Exit, HostVerifier, SshErrorCode };
 
+export type Ed25519KeyPair = native.Ed25519KeyPair;
+
+/** Synchronously generates an OpenSSH public line and its unencrypted private key in memory. */
+export function generateEd25519KeyPair(): Ed25519KeyPair {
+	try {
+		return native.generateEd25519KeyPair();
+	} catch (error) {
+		throw typed(error);
+	}
+}
+
 export interface ConnectOptions {
 	/** A host name or an address. The client connects to it when `sock` is not given. */
 	host?: string;

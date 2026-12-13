@@ -1,6 +1,7 @@
 // The native part of @tenkaicloud/ssh: an SSH client over russh 0.66 with post-quantum key exchange. `src/index.ts`
 // wraps it as the promise API and `src/ssh2.ts` as an ssh2-shaped `Client`; this module is not part of the public API.
 //
+//   const { publicKey, privateKey } = generateEd25519KeyPair()
 //   checkPrivateKey(privateKey)                        // synchronous: INVALID_KEY before any connection
 //   const socket = duplicateSocket(sock._handle.fd)    // optional; synchronous, before JS can close the fd
 //   const session = await connect({ host, port, username, privateKey, ... }, socket?, hostVerifier?, cancel?)
@@ -10,7 +11,7 @@
 //
 // Every failure message starts with a code that the JS side moves to `error.code`:
 // CONNECT_FAILED, HANDSHAKE_TIMEOUT, HOST_KEY_REJECTED, CLIENT_AUTHENTICATION, ABORTED, CHANNEL_FAILED,
-// CONNECTION_LOST, INVALID_KEY, WEAK_KEX.
+// CONNECTION_LOST, INVALID_KEY, KEY_GENERATION_FAILED, WEAK_KEX.
 //
 // russh parks its whole session loop while one channel's queue is full, and refills a window on receipt, not on
 // consumption. So one channel must never stop the others:
@@ -30,7 +31,9 @@ use napi::threadsafe_function::ThreadsafeFunction;
 use napi::{Error, Status};
 use napi_derive::napi;
 use russh::client::{self, AuthResult, DisconnectReason, Handle};
-use russh::keys::{decode_secret_key, Algorithm, HashAlg, PrivateKeyWithHashAlg, PublicKeyOrCertificate};
+use russh::keys::{
+	decode_secret_key, key::safe_rng, ssh_key, Algorithm, HashAlg, PrivateKey, PrivateKeyWithHashAlg, PublicKeyOrCertificate,
+};
 use russh::{AlgorithmKind, ChannelMsg, Disconnect, Preferred};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio_util::sync::CancellationToken;
@@ -80,13 +83,35 @@ pub fn duplicate_socket(fd: i32) -> Result<Socket> {
 	Ok(Socket { fd: Mutex::new(Some(unsafe { OwnedFd::from_raw_fd(duplicate) })) })
 }
 
+#[napi(object)]
+pub struct Ed25519KeyPair {
+	/// One OpenSSH public line without a comment or trailing newline.
+	pub public_key: String,
+	/// The matching unencrypted OpenSSH private key.
+	pub private_key: String,
+}
+
+#[napi]
+pub fn generate_ed25519_key_pair() -> Result<Ed25519KeyPair> {
+	PrivateKey::random(&mut safe_rng(), Algorithm::Ed25519)
+		.and_then(encode_key_pair)
+		.map_err(|_| failure("KEY_GENERATION_FAILED", "Could not generate an OpenSSH Ed25519 key pair"))
+}
+
+fn encode_key_pair(key: PrivateKey) -> ssh_key::Result<Ed25519KeyPair> {
+	Ok(Ed25519KeyPair {
+		public_key: key.public_key().to_openssh()?,
+		private_key: key.to_openssh(ssh_key::LineEnding::LF)?.to_string(),
+	})
+}
+
 /// Decodes `key` as `connect` will, so a key it cannot use fails before any connection: unencrypted Ed25519 only.
 #[napi]
 pub fn check_private_key(key: String) -> Result<()> {
 	decode_key(&key).map(|_| ())
 }
 
-fn decode_key(key: &str) -> Result<russh::keys::PrivateKey> {
+fn decode_key(key: &str) -> Result<PrivateKey> {
 	// Never the key itself in the message.
 	let key = decode_secret_key(key, None).map_err(|e| match e {
 		russh::keys::Error::KeyIsEncrypted => failure("INVALID_KEY", "The key is encrypted"),
@@ -841,4 +866,25 @@ impl SshChannel {
 		self.state.finish(End::Destroyed).await;
 		Ok(())
 	}
+}
+
+#[test]
+fn openssh_preserves_a_leading_zero_in_the_ed25519_point() {
+	use russh::keys::ssh_key::private::Ed25519Keypair;
+	use std::io::Write;
+	use std::process::{Command, Stdio};
+
+	// Ed25519 points are 32 bytes, even when the first byte is zero.
+	let key = Ed25519Keypair::from_seed(&[79; 32]);
+	assert_eq!(key.public.0[0], 0);
+	let pair = encode_key_pair(key.into()).unwrap();
+	let mut child = Command::new("ssh-keygen")
+		.args(["-y", "-P", "", "-f", "/dev/stdin"])
+		.stdin(Stdio::piped())
+		.stdout(Stdio::piped())
+		.spawn().unwrap();
+	child.stdin.take().unwrap().write_all(pair.private_key.as_bytes()).unwrap();
+	let output = child.wait_with_output().unwrap();
+	assert!(output.status.success());
+	assert!(output.stdout == format!("{}\n", pair.public_key).as_bytes());
 }

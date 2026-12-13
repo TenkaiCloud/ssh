@@ -54,6 +54,19 @@ const { stdout, stderr, exitCode, signal, truncated } = await session.exec('upti
 console.log(stdout, exitCode);
 ```
 
+### Generate an Ed25519 key pair
+
+```ts
+import { generateEd25519KeyPair, type Ed25519KeyPair } from '@tenkaicloud/ssh';
+
+const { publicKey, privateKey }: Ed25519KeyPair = generateEd25519KeyPair();
+```
+
+`generateEd25519KeyPair()` runs synchronously in the native library. Each call returns two strings in memory, without writing files or logging the keys:
+
+- `publicKey` is one `ssh-ed25519 <base64>` line without a comment or trailing newline. Add it to the server's `authorized_keys`.
+- `privateKey` is the matching **unencrypted** OpenSSH private key. Keep it secret and pass it directly to `connect({ privateKey, ... })`.
+
 ### Sessions and commands
 
 - `connect(options)` connects, authenticates, and resolves to a `Session`. It accepts `signal` (`AbortSignal`) and rejects with `SshError`. An unusable key rejects with `INVALID_KEY` before any connection is opened.
@@ -143,6 +156,7 @@ All errors are instances of `SshError` with a `code` property:
 | `CLIENT_AUTHENTICATION` | Server rejected the user key (`level: 'client-authentication'`)                                                                                        |
 | `WEAK_KEX`              | Server offers no hybrid post-quantum key exchange, or no strict key exchange                                                                           |
 | `INVALID_KEY`           | Private key is missing, malformed, encrypted, or not Ed25519 (rejected by `connect()` or thrown synchronously by `Client.connect()` before connecting) |
+| `KEY_GENERATION_FAILED` | `generateEd25519KeyPair()` could not generate or encode the key pair                                                                                   |
 | `ABORTED`               | Operation was cancelled (`name: 'AbortError'`)                                                                                                         |
 | `CHANNEL_FAILED`        | Server refused to open a channel, allocate a PTY, or start the command                                                                                 |
 | `CONNECTION_LOST`       | Session ended while opening or using a channel                                                                                                         |
@@ -150,11 +164,12 @@ All errors are instances of `SshError` with a `code` property:
 
 ## Development and testing
 
-Building from source requires a Rust toolchain. Running the test suite requires Docker.
+Building from source requires a Rust toolchain. Running the test suite requires Docker and `ssh-keygen`.
 
 ```sh
 yarn install
 yarn build
+cargo test --locked           # checks the leading-zero Ed25519 case against ssh-keygen
 eval "$(test/start-sshd.sh)"   # starts OpenSSH in Docker (default debian:12; BASE=debian:13 for ML-KEM)
 yarn test
 yarn typecheck
