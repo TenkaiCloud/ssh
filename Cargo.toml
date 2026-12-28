@@ -10,7 +10,7 @@ path = "native/lib.rs"
 crate-type = ["cdylib"]
 
 [dependencies]
-russh = { version = "=0.66.0", default-features = false, features = [
+russh = { version = "=0.67.1", default-features = false, features = [
 	"aws-lc-rs",
 	"kex-mlkem",
 	"kex-sntrup",

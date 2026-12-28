@@ -1,4 +1,4 @@
-// The native part of @tenkaicloud/ssh: an SSH client over russh 0.66 with post-quantum key exchange. `src/index.ts`
+// The native part of @tenkaicloud/ssh: an SSH client over russh with post-quantum key exchange. `src/index.ts`
 // wraps it as the promise API and `src/ssh2.ts` as an ssh2-shaped `Client`; this module is not part of the public API.
 //
 //   const { publicKey, privateKey } = generateEd25519KeyPair()
@@ -14,8 +14,8 @@
 // CONNECT_FAILED, HANDSHAKE_TIMEOUT, HOST_KEY_REJECTED, CLIENT_AUTHENTICATION, ABORTED, CHANNEL_FAILED,
 // CONNECTION_LOST, INVALID_KEY, KEY_GENERATION_FAILED, WEAK_KEX.
 //
-// russh parks its whole session loop while one channel's queue is full, and refills a window on receipt, not on
-// consumption. So one channel must never stop the others:
+// russh refills the receive window on read. We keep reading even when JS pauses so unread output can reach
+// the overflow limit instead of throttling the Server:
 // - a task drains each channel as soon as it opens, into a queue that counts its bytes; past `maxUnreadBytes`
 //   it closes that channel, and only that one;
 // - a channel ends once, in `ChannelState::finish`, whatever the path: the Server's close, `close()`, an overflow
@@ -319,15 +319,13 @@ async fn establish(
 	};
 	// russh drops a session at its first keepalive when the count is 0.
 	let count_max = options.keepalive_count_max.unwrap_or(3).max(1);
-	let mut config = client::Config {
-		keepalive_interval: keepalive,
-		keepalive_max: count_max as usize,
-		// Keepalives start only after authentication, and do not run while russh waits on the socket: this bounds
-		// a Server that goes silent anywhere else. Answers to keepalives count as activity.
-		inactivity_timeout: keepalive.map(|interval| interval.saturating_mul(count_max.saturating_add(1))),
-		nodelay: true,
-		..Default::default()
-	};
+	let mut config = client::Config::default();
+	config.keepalive_interval = keepalive;
+	config.keepalive_max = count_max as usize;
+	// Keepalives start only after authentication, and do not run while russh waits on the socket: this bounds
+	// a Server that goes silent anywhere else. Answers to keepalives count as activity.
+	config.inactivity_timeout = keepalive.map(|interval| interval.saturating_mul(count_max.saturating_add(1)));
+	config.nodelay = true;
 	// Tenkai records only the Ed25519 host key of a Server.
 	config.preferred.key = std::borrow::Cow::Owned(vec![Algorithm::Ed25519]);
 	// Hybrid post-quantum key exchange only: a Server without one is refused rather than silently classical.
@@ -368,7 +366,7 @@ async fn establish(
 		.await
 		.map_err(|e| failure("CONNECT_FAILED", e))?;
 	if !matches!(auth, AuthResult::Success) {
-		// russh 0.66 reports a session that ended during authentication as a failure too: that is no refused key.
+		// russh reports a session that ended during authentication as a failure too: that is no refused key.
 		if handle.is_closed() || session_token.is_cancelled() {
 			return Err(failure("CONNECT_FAILED", "The connection ended during authentication"));
 		}
@@ -699,7 +697,7 @@ fn reported(message: &ChannelMsg) -> bool {
 }
 
 impl SshChannel {
-	/// Starts the task that drains the channel as messages arrive, so russh never waits on it. The task ends the
+	/// Starts the task that drains the channel even when JS pauses. The task ends the
 	/// channel when the Server closes it, when its unread output passes `max_unread_bytes`, or with the session.
 	fn start(channel: russh::Channel<client::Msg>, pending: VecDeque<ChannelMsg>, token: CancellationToken, max_unread_bytes: usize) -> Self {
 		let (mut reader, writer) = channel.split();
