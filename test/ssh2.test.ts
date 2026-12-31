@@ -8,7 +8,7 @@ import { text } from 'node:stream/consumers';
 import { test, type TestContext } from 'node:test';
 import tls from 'node:tls';
 import { Client, SshError, type Channel, type ConnectConfig } from '../src/ssh2.js';
-import { base, fingerprintOf, key, port, sleep } from './server.js';
+import { base, fingerprintOf, key, nonOpenSshPrivateKeys, port, sleep } from './server.js';
 
 /** A connected client, destroyed after the test. */
 async function connected(t: TestContext, config: Partial<ConnectConfig> = {}) {
@@ -223,7 +223,7 @@ test('a key it cannot use destroys the socket handed to connect()', () => {
 });
 
 test('a key it cannot use throws from connect(), without the key in the message', () => {
-	for (const privateKey of [key('rsa_key'), 'not a key', 42]) {
+	for (const privateKey of [key('rsa_key'), ...nonOpenSshPrivateKeys(), 'not a key', 42]) {
 		assert.throws(
 			// SAFETY: 42 is a key from JavaScript, which the types would refuse.
 			() => new Client().connect({ ...base, privateKey: privateKey as string }),

@@ -1,5 +1,5 @@
 // The Server of `test/start-sshd.sh`: run `eval "$(test/start-sshd.sh)"` before `yarn test`.
-import { createHash } from 'node:crypto';
+import { createHash, generateKeyPairSync } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 
 export const port = Number(process.env.SSH_TEST_PORT ?? 2222);
@@ -22,3 +22,13 @@ export const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve
 /** A host key's fingerprint as `ssh-keygen -lf` prints it. */
 export const fingerprintOf = (hostKey: Buffer) =>
 	`SHA256:${createHash('sha256').update(hostKey).digest('base64').replace(/=+$/u, '')}`;
+
+/** Non-OpenSSH PEM private keys that must be rejected with INVALID_KEY. */
+export function nonOpenSshPrivateKeys(): string[] {
+	return [
+		generateKeyPairSync('ed25519', {
+			privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+			publicKeyEncoding: { type: 'spki', format: 'pem' },
+		}).privateKey,
+	];
+}

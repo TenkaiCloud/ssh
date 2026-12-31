@@ -33,7 +33,7 @@ use napi::{Error, Status};
 use napi_derive::napi;
 use russh::client::{self, AuthResult, DisconnectReason, Handle};
 use russh::keys::{
-	decode_secret_key, key::safe_rng, ssh_key, Algorithm, HashAlg, PrivateKey, PrivateKeyWithHashAlg, PublicKeyOrCertificate,
+	key::safe_rng, ssh_key, Algorithm, HashAlg, PrivateKey, PrivateKeyWithHashAlg, PublicKeyOrCertificate,
 };
 use russh::{AlgorithmKind, ChannelMsg, Disconnect, Preferred};
 use tokio::sync::{mpsc, oneshot, watch};
@@ -112,12 +112,34 @@ pub fn check_private_key(key: String) -> Result<()> {
 	decode_key(&key).map(|_| ())
 }
 
+fn parse_openssh_key(key: &str) -> ssh_key::Result<PrivateKey> {
+	const BEGIN: &str = "-----BEGIN OPENSSH PRIVATE KEY-----";
+	const END: &str = "-----END OPENSSH PRIVATE KEY-----";
+	let trimmed = key.trim();
+	let mut lines = trimmed.lines();
+	if lines.next() == Some(BEGIN) && lines.next_back() == Some(END) {
+		// pem-rfc7468 rejects unevenly wrapped PEM bodies (e.g. 64-char then 70-char lines) that OpenSSH accepts.
+		let mut normalized = String::with_capacity(trimmed.len() + 2);
+		normalized.push_str(BEGIN);
+		normalized.push('\n');
+		for line in lines {
+			normalized.push_str(line);
+		}
+		normalized.push('\n');
+		normalized.push_str(END);
+		normalized.push('\n');
+		return PrivateKey::from_openssh(&normalized);
+	}
+	PrivateKey::from_openssh(trimmed)
+}
+
 fn decode_key(key: &str) -> Result<PrivateKey> {
 	// Never the key itself in the message.
-	let key = decode_secret_key(key, None).map_err(|e| match e {
-		russh::keys::Error::KeyIsEncrypted => failure("INVALID_KEY", "The key is encrypted"),
-		_ => failure("INVALID_KEY", "The key is not an OpenSSH private key"),
-	})?;
+	let key =
+		parse_openssh_key(key).map_err(|_| failure("INVALID_KEY", "The key is not an OpenSSH private key"))?;
+	if key.is_encrypted() {
+		return Err(failure("INVALID_KEY", "The key is encrypted"));
+	}
 	if key.algorithm() != Algorithm::Ed25519 {
 		return Err(failure("INVALID_KEY", format!("Only Ed25519 keys are supported, not {}", key.algorithm())));
 	}
@@ -903,4 +925,30 @@ fn openssh_preserves_a_leading_zero_in_the_ed25519_point() {
 	let output = child.wait_with_output().unwrap();
 	assert!(output.status.success());
 	assert!(output.stdout == format!("{}\n", pair.public_key).as_bytes());
+}
+
+#[test]
+fn decode_key_rejects_non_openssh_keys() {
+	use russh::keys::encode_pkcs8_pem;
+
+	let ed25519 = generate_ed25519_key_pair().unwrap();
+	let decoded_ed25519 = decode_key(&ed25519.private_key).unwrap();
+
+	// Unevenly wrapped OpenSSH PEM bodies (e.g. 64-char first line, 70-char remainder) stay accepted like OpenSSH.
+	let body: String = ed25519.private_key.lines().filter(|line| !line.starts_with("-----")).collect();
+	let (first, rest) = body.split_at(64);
+	let mut uneven = String::from("-----BEGIN OPENSSH PRIVATE KEY-----\n");
+	uneven.push_str(first);
+	uneven.push('\n');
+	for chunk in rest.as_bytes().chunks(70) {
+		uneven.push_str(std::str::from_utf8(chunk).unwrap());
+		uneven.push('\n');
+	}
+	uneven.push_str("-----END OPENSSH PRIVATE KEY-----\n");
+	assert!(decode_key(&uneven).is_ok(), "unevenly wrapped OpenSSH key should decode");
+
+	let mut pkcs8 = Vec::new();
+	encode_pkcs8_pem(&decoded_ed25519, &mut pkcs8).unwrap();
+	let error = decode_key(&String::from_utf8(pkcs8).unwrap()).unwrap_err();
+	assert!(error.reason.starts_with("INVALID_KEY:"), "unexpected error: {}", error.reason);
 }
