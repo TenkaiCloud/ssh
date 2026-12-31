@@ -9,10 +9,12 @@
 //   timeout.
 // What differs is in the README: the narrow scope, the required host verification and the close on overflow.
 import { EventEmitter } from 'node:events';
-import { Channel, privateKeyOf, SshError } from './internal.js';
+import { Channel, hostKeyAlgorithmOf, privateKeyOf, SshError, type HostKeyAlgorithm } from './internal.js';
 import { connect, type ConnectOptions, type Session } from './index.js';
 
 export { Channel, SshError };
+
+export type { HostKeyAlgorithm };
 
 export type ConnectConfig = Omit<ConnectOptions, 'signal'>;
 
@@ -34,12 +36,16 @@ export class Client extends EventEmitter {
 		return this.#session?.kex ?? null;
 	}
 
-	/** Throws `INVALID_KEY` at once for a key it cannot use; every other failure comes as 'error', then 'close'. */
+	/**
+	 * Throws `INVALID_KEY` or `INVALID_ARGUMENT` at once for an unusable key or host key algorithm;
+	 * every other failure comes as 'error', then 'close'.
+	 */
 	connect(config: ConnectConfig): this {
 		try {
 			privateKeyOf(config.privateKey);
+			hostKeyAlgorithmOf(config.hostKeyAlgorithm);
 		} catch (error) {
-			// The client took `sock` over, also when the key stops it at once.
+			// The client took `sock` over, also when validation stops it at once.
 			config.sock?.destroy();
 
 			throw error;

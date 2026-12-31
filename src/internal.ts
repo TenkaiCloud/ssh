@@ -149,6 +149,26 @@ function connected(sock: Socket, timeoutMs: number, signal?: AbortSignal) {
 	});
 }
 
+const hostKeyAlgorithms = ['ssh-ed25519', 'ecdsa-sha2-nistp384', 'rsa-sha2-512'] as const;
+
+export type HostKeyAlgorithm = (typeof hostKeyAlgorithms)[number];
+
+/** Validates `hostKeyAlgorithm` before connecting, defaulting to `'ssh-ed25519'`. */
+export function hostKeyAlgorithmOf(algorithm: HostKeyAlgorithm | undefined): HostKeyAlgorithm {
+	if (algorithm === undefined) {
+		return 'ssh-ed25519';
+	}
+
+	if (!hostKeyAlgorithms.includes(algorithm)) {
+		throw new SshError(
+			'INVALID_ARGUMENT',
+			'The host key algorithm must be ssh-ed25519, ecdsa-sha2-nistp384, or rsa-sha2-512',
+		);
+	}
+
+	return algorithm;
+}
+
 /** The private key as the binding takes it, checked before any connection; the key never reaches a message. */
 export function privateKeyOf(key: string | Uint8Array): string {
 	// oxlint-disable-next-line anti-slop/no-runtime-typeof -- the key comes from callers in JavaScript too.

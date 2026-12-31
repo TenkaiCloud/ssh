@@ -7,8 +7,18 @@ import net, { type AddressInfo } from 'node:net';
 import { text } from 'node:stream/consumers';
 import { test, type TestContext } from 'node:test';
 import tls from 'node:tls';
-import { Client, SshError, type Channel, type ConnectConfig } from '../src/ssh2.js';
-import { base, corruptEcdsaP384Scalar, fingerprintOf, key, nonOpenSshPrivateKeys, port, sleep } from './server.js';
+import { Client, SshError, type Channel, type ConnectConfig, type HostKeyAlgorithm } from '../src/ssh2.js';
+import {
+	base,
+	corruptEcdsaP384Scalar,
+	fingerprintOf,
+	hostKeyFingerprints,
+	hostKeyTypeOf,
+	key,
+	nonOpenSshPrivateKeys,
+	port,
+	sleep,
+} from './server.js';
 
 /** A connected client, destroyed after the test. */
 async function connected(t: TestContext, config: Partial<ConnectConfig> = {}) {
@@ -247,17 +257,49 @@ test('a key it cannot use throws from connect(), without the key in the message'
 	}
 });
 
+test('an unsupported hostKeyAlgorithm throws from connect() and destroys sock', () => {
+	const sock = net.connect({ host: '127.0.0.1', port });
+	assert.throws(
+		() =>
+			new Client().connect({
+				...base,
+				sock,
+				// SAFETY: testing invalid runtime arguments from JavaScript callers.
+				hostKeyAlgorithm: 'ssh-rsa' as HostKeyAlgorithm,
+			}),
+		{ name: 'SshError', code: 'INVALID_ARGUMENT' },
+	);
+	assert.equal(sock.destroyed, true);
+});
+
 test('a key as a Buffer connects', async (t) => {
 	await connected(t, { privateKey: Buffer.from(base.privateKey) });
 });
 
-test('an ECDSA P-384 client key connects', async (t) => {
+test('an ECDSA P-384 client key and selectable host key algorithms connect', async (t) => {
 	for (const privateKey of [key('client_ecdsa_p384_key'), Buffer.from(key('client_ecdsa_p384_key'))]) {
-		const client = await connected(t, { privateKey });
+		const client = await connected(t, {
+			privateKey,
+			hostKeyAlgorithm: 'ecdsa-sha2-nistp384',
+			hostKeyFingerprint: hostKeyFingerprints['ecdsa-sha2-nistp384'],
+		});
+
 		const channel = await exec(client, 'echo ok');
 		const result = await collect(channel);
 		assert.equal(result.stdout, 'ok\n');
 	}
+
+	let seenWireType: string | undefined;
+	await connected(t, {
+		hostKeyAlgorithm: 'rsa-sha2-512',
+		hostKeyFingerprint: undefined,
+		hostVerifier: (hostKey) => {
+			seenWireType = hostKeyTypeOf(hostKey);
+
+			return fingerprintOf(hostKey) === hostKeyFingerprints['rsa-sha2-512'];
+		},
+	});
+	assert.equal(seenWireType, 'ssh-rsa');
 });
 
 test('a refused user key reads as client-authentication', async () => {

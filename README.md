@@ -75,7 +75,8 @@ const ed25519: Ed25519KeyPair = generateEd25519KeyPair();
 
 ### Sessions and commands
 
-- `connect(options)` connects, authenticates, and resolves to a `Session`. It accepts `signal` (`AbortSignal`) and rejects with `SshError`. An unusable key rejects with `INVALID_KEY` before any connection is opened.
+- `connect(options)` connects, authenticates, and resolves to a `Session`. It accepts `signal` (`AbortSignal`) and rejects with `SshError`. An unusable key rejects with `INVALID_KEY`, and an unsupported `hostKeyAlgorithm` rejects with `INVALID_ARGUMENT`, before any connection is opened.
+- `hostKeyAlgorithm` selects the expected server host key algorithm: `'ssh-ed25519'` (default), `'ecdsa-sha2-nistp384'`, or `'rsa-sha2-512'`. Omitting it negotiates `ssh-ed25519` so existing Ed25519 host key pins stay valid.
 - `session.kex` returns the negotiated key exchange algorithm.
 - `session.closed` is a `Promise<SshError | null>` that never rejects: it resolves to `null` after a local `close()` or `destroy()`, or to an `SshError` (`CONNECTION_LOST`) if the session ends unexpectedly.
 - `session.exec(command, { input, maxOutputBytes, pty, signal })` runs a command to completion and resolves to `{ stdout, stderr, exitCode, signal, truncated }`. Non-zero exit codes resolve rather than reject. `input` may be a `string`, `Uint8Array`, or `Readable` (when omitted, stdin closes immediately). Once the command starts, it owns the input stream and destroys it on exit, even if it did not read it all. `maxOutputBytes` caps stdout and stderr individually and sets `truncated: true` if output was dropped. `exitCode: null` (with `signal: null`) means the outcome is unknown, such as when the session dropped.
@@ -131,7 +132,7 @@ client.connect({
 });
 ```
 
-`client.connect()`, `exec(command, [options], callback)`, `forwardOut(srcIP, srcPort, dstHost, dstPort, callback)`, `openssh_forwardOutStreamLocal(path, callback)`, `end()` and `destroy()` return the client for chaining. Check the callback error before using its channel. The client also exposes `kex` and supports `channel.setWindow(rows, cols)`. Unlike `connect()`, `client.connect()` throws `INVALID_KEY` synchronously before connecting.
+`client.connect()`, `exec(command, [options], callback)`, `forwardOut(srcIP, srcPort, dstHost, dstPort, callback)`, `openssh_forwardOutStreamLocal(path, callback)`, `end()` and `destroy()` return the client for chaining. Check the callback error before using its channel. The client also exposes `kex` and supports `channel.setWindow(rows, cols)`. Unlike `connect()`, `client.connect()` throws `INVALID_KEY` or `INVALID_ARGUMENT` synchronously before connecting.
 
 ### HTTPS over SSH
 
@@ -189,14 +190,14 @@ This package is the SSH client of [Tenkai](https://tenkai.cloud), which uses it 
 
 In practice:
 
-- **Keys:** Unencrypted OpenSSH Ed25519 and ECDSA P-384 user keys and Ed25519 host keys. Passing any other user key format (including RSA, ECDSA P-256/P-521, or encrypted keys) fails with `INVALID_KEY` before opening a connection.
+- **Keys:** Unencrypted OpenSSH Ed25519 and ECDSA P-384 user keys. Passing any other user key format (including RSA, ECDSA P-256/P-521, or encrypted keys) fails with `INVALID_KEY` before opening a connection. Server host keys support `ssh-ed25519` (default), `ecdsa-sha2-nistp384`, and `rsa-sha2-512` via `hostKeyAlgorithm`.
 - **Authentication:** Public-key authentication only. No password, keyboard-interactive, or SSH agent authentication.
 - **Key exchange:** A hybrid post-quantum key exchange and strict key exchange (the Terrapin mitigation) are both required. Servers without them are refused with `WEAK_KEX`.
 - **Omitted features:** No SFTP, no reverse TCP forwarding, no SSH agent, and no Windows support.
 
 ## Differences from ssh2
 
-- **Host verification is always required.** Provide either `hostKeyFingerprint` or `hostVerifier`. `hostVerifier(key)` receives the server's Ed25519 host key as a `Buffer` in SSH wire format and trusts the server only if it returns `true` synchronously. Any other value (including a Promise) or a thrown exception refuses the server with `HOST_KEY_REJECTED` (preserving any thrown error on `error.cause`). Verification runs on the first key exchange only, matching OpenSSH and ssh2.
+- **Host verification is always required.** Provide either `hostKeyFingerprint` or `hostVerifier`. `hostVerifier(key)` receives the server's negotiated host key as a `Buffer` in SSH wire format and trusts the server only if it returns `true` synchronously. Any other value (including a Promise) or a thrown exception refuses the server with `HOST_KEY_REJECTED` (preserving any thrown error on `error.cause`). Verification runs on the first key exchange only, matching OpenSSH and ssh2.
 - **Unread channels close instead of throttling.** A channel nobody reads never blocks other channels on the same session. If unread stdout, or unread stderr, exceeds `maxUnreadBytes` (default `64 MiB`, in bytes, or in characters on a `stderr` given `setEncoding()`), the channel closes with `exitCode: null` (`close(null)`) and `channel.endReason === 'overflow'`.
 - **`exitCode: null` / `close(null)` means the result is unknown.** `'close'` fires once with `(exitCode, signal)`. On a clean shutdown it follows `'end'`. A `null` exit code (with a `null` signal) means the command's outcome is unknown: the session dropped, the channel was destroyed, or unread output exceeded `maxUnreadBytes`.
 - **Resource lifetime.** `Session` and `Channel` support `await using` (`Symbol.asyncDispose`). If you do not use `await using`, call `close()` or `destroy()` explicitly: an open session holds Node's event loop until closed, and an unclosed channel stays open until its command or session ends.
@@ -205,21 +206,21 @@ In practice:
 
 All errors are instances of `SshError` with a `code` property:
 
-| Code                    | Meaning                                                                                                                                                                    |
-| ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `CONNECT_FAILED`        | TCP connection, socket handoff, or protocol handshake failed                                                                                                               |
-| `HANDSHAKE_TIMEOUT`     | Connection or authentication exceeded `readyTimeout` (`level: 'client-timeout'`)                                                                                           |
-| `HOST_KEY_REJECTED`     | Host key did not match `hostKeyFingerprint` or was rejected by `hostVerifier`                                                                                              |
-| `CLIENT_AUTHENTICATION` | Server rejected the user key (`level: 'client-authentication'`)                                                                                                            |
-| `WEAK_KEX`              | Server offers no hybrid post-quantum key exchange, or no strict key exchange                                                                                               |
-| `INVALID_KEY`           | Private key is missing, malformed, encrypted, or neither Ed25519 nor ECDSA P-384 (rejected by `connect()` or thrown synchronously by `Client.connect()` before connecting) |
-| `INVALID_ARGUMENT`      | Invalid TCP destination host, source IP address or port                                                                                                                    |
-| `KEY_GENERATION_FAILED` | `generateEd25519KeyPair()` or `generateEcdsaP384KeyPair()` could not generate or encode the key pair                                                                       |
-| `ABORTED`               | Operation was cancelled (`name: 'AbortError'`)                                                                                                                             |
-| `CHANNEL_FAILED`        | Server refused to open a channel, allocate a PTY, or start a command, or closed a forwarded channel without EOF                                                            |
-| `CHANNEL_OVERFLOW`      | Unread TCP or Unix socket data exceeded `maxUnreadBytes`                                                                                                                   |
-| `CONNECTION_LOST`       | Session ended while opening or using a channel                                                                                                                             |
-| `NOT_CONNECTED`         | `@tenkaicloud/ssh/ssh2` `Client` method was called before `'ready'` or without an active session                                                                           |
+| Code                    | Meaning                                                                                                                                                                                                 |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `CONNECT_FAILED`        | TCP connection, socket handoff, or protocol handshake failed                                                                                                                                            |
+| `HANDSHAKE_TIMEOUT`     | Connection or authentication exceeded `readyTimeout` (`level: 'client-timeout'`)                                                                                                                        |
+| `HOST_KEY_REJECTED`     | Host key did not match `hostKeyFingerprint` or was rejected by `hostVerifier`                                                                                                                           |
+| `CLIENT_AUTHENTICATION` | Server rejected the user key (`level: 'client-authentication'`)                                                                                                                                         |
+| `WEAK_KEX`              | Server offers no hybrid post-quantum key exchange, or no strict key exchange                                                                                                                            |
+| `INVALID_KEY`           | Private key is missing, malformed, encrypted, or neither Ed25519 nor ECDSA P-384 (rejected by `connect()` or thrown synchronously by `Client.connect()` before connecting)                              |
+| `INVALID_ARGUMENT`      | Invalid TCP destination host, source IP address, port, or `hostKeyAlgorithm` (an invalid `hostKeyAlgorithm` is rejected by `connect()` or thrown synchronously by `Client.connect()` before connecting) |
+| `KEY_GENERATION_FAILED` | `generateEd25519KeyPair()` or `generateEcdsaP384KeyPair()` could not generate or encode the key pair                                                                                                    |
+| `ABORTED`               | Operation was cancelled (`name: 'AbortError'`)                                                                                                                                                          |
+| `CHANNEL_FAILED`        | Server refused to open a channel, allocate a PTY, or start a command, or closed a forwarded channel without EOF                                                                                         |
+| `CHANNEL_OVERFLOW`      | Unread TCP or Unix socket data exceeded `maxUnreadBytes`                                                                                                                                                |
+| `CONNECTION_LOST`       | Session ended while opening or using a channel                                                                                                                                                          |
+| `NOT_CONNECTED`         | `@tenkaicloud/ssh/ssh2` `Client` method was called before `'ready'` or without an active session                                                                                                        |
 
 ## Development and testing
 

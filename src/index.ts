@@ -3,6 +3,7 @@ import { Readable } from 'node:stream';
 import {
 	aborted,
 	Channel,
+	hostKeyAlgorithmOf,
 	hostVerifierOf,
 	LoopHold,
 	native,
@@ -12,6 +13,7 @@ import {
 	typed,
 	type EndReason,
 	type Exit,
+	type HostKeyAlgorithm,
 	type HostVerifier,
 	type HostVerifierFailure,
 	type SshErrorCode,
@@ -27,7 +29,7 @@ import {
 
 export { Channel, SshError };
 
-export type { EndReason, Exit, HostVerifier, SshErrorCode };
+export type { EndReason, Exit, HostKeyAlgorithm, HostVerifier, SshErrorCode };
 
 export type KeyPair = native.KeyPair;
 
@@ -67,10 +69,15 @@ export interface ConnectOptions {
 	username: string;
 	/** An unencrypted OpenSSH Ed25519 or ECDSA P-384 private key. Any other key throws `INVALID_KEY` before any connection. */
 	privateKey: string | Uint8Array;
+	/**
+	 * The server host key algorithm to negotiate. Defaults to `'ssh-ed25519'`.
+	 * Choose `'ecdsa-sha2-nistp384'` or `'rsa-sha2-512'` when pinning a P-384 or RSA host key.
+	 */
+	hostKeyAlgorithm?: HostKeyAlgorithm;
 	/** `SHA256:…`, as `ssh-keygen -lf` prints it. Used when no `hostVerifier` is given. */
 	hostKeyFingerprint?: string;
 	/**
-	 * Called with the Server's Ed25519 host key in SSH wire format, at the first key exchange only. Return `true`,
+	 * Called with the Server's negotiated host key in SSH wire format, at the first key exchange only. Return `true`,
 	 * synchronously, to trust it; any other answer, or a throw, refuses the Server with `HOST_KEY_REJECTED`.
 	 */
 	hostVerifier?: HostVerifier;
@@ -129,6 +136,7 @@ export async function connect(options: ConnectOptions): Promise<Session> {
 
 	try {
 		const privateKey = privateKeyOf(options.privateKey);
+		const hostKeyAlgorithm = hostKeyAlgorithmOf(options.hostKeyAlgorithm);
 
 		const session = await cancellable(options.signal, async (cancel) => {
 			const socket = options.sock ? await socketOf(options.sock, readyTimeout, options.signal) : undefined;
@@ -138,6 +146,7 @@ export async function connect(options: ConnectOptions): Promise<Session> {
 				port: options.port ?? 22,
 				username: options.username,
 				privateKey,
+				hostKeyAlgorithm,
 				hostKeyFingerprint: options.hostKeyFingerprint,
 				keepaliveIntervalMs: options.keepaliveInterval,
 				keepaliveCountMax: options.keepaliveCountMax,

@@ -13,7 +13,7 @@
 //
 // Every failure message starts with a code that the JS side moves to `error.code`:
 // CONNECT_FAILED, HANDSHAKE_TIMEOUT, HOST_KEY_REJECTED, CLIENT_AUTHENTICATION, ABORTED, CHANNEL_FAILED,
-// CONNECTION_LOST, INVALID_KEY, KEY_GENERATION_FAILED, WEAK_KEX.
+// CONNECTION_LOST, INVALID_KEY, INVALID_ARGUMENT, KEY_GENERATION_FAILED, WEAK_KEX.
 //
 // russh refills the receive window on read. We keep reading even when JS pauses so unread output can reach
 // the overflow limit instead of throttling the Server:
@@ -176,6 +176,18 @@ fn decode_key(key: &str) -> Result<PrivateKey> {
 	Ok(key)
 }
 
+fn host_key_algorithm(algorithm: Option<&str>) -> Result<Algorithm> {
+	match algorithm.unwrap_or("ssh-ed25519") {
+		"ssh-ed25519" => Ok(Algorithm::Ed25519),
+		"ecdsa-sha2-nistp384" => Ok(Algorithm::Ecdsa { curve: EcdsaCurve::NistP384 }),
+		"rsa-sha2-512" => Ok(Algorithm::Rsa { hash: Some(HashAlg::Sha512) }),
+		other => Err(failure(
+			"INVALID_ARGUMENT",
+			format!("Unsupported host key algorithm: {other}. Expected ssh-ed25519, ecdsa-sha2-nistp384, or rsa-sha2-512"),
+		)),
+	}
+}
+
 /// Lets JS stop an operation in flight, as an AbortSignal does: the pending promise rejects with ABORTED.
 #[napi]
 pub struct Cancellation {
@@ -292,6 +304,8 @@ pub struct ConnectOptions {
 	pub port: Option<u16>,
 	pub username: String,
 	pub private_key: String,
+	/// Expected server host key algorithm: `ssh-ed25519` (default), `ecdsa-sha2-nistp384`, or `rsa-sha2-512`.
+	pub host_key_algorithm: Option<String>,
 	/// `SHA256:…`, as `ssh-keygen -lf` prints it; or pass a host verifier to `connect`.
 	pub host_key_fingerprint: Option<String>,
 	/// From here to the end of authentication. Default 20 s, as `connect()`; 0 waits without limit, as ssh2.
@@ -364,6 +378,7 @@ async fn establish(
 	let stream = tokio::net::TcpStream::from_std(stream).map_err(|e| failure("CONNECT_FAILED", e))?;
 	stream.set_nodelay(true).map_err(|e| failure("CONNECT_FAILED", e))?;
 	let key = Arc::new(decode_key(&options.private_key)?);
+	let host_key = host_key_algorithm(options.host_key_algorithm.as_deref())?;
 
 	let keepalive = match options.keepalive_interval_ms.unwrap_or(10_000) {
 		0 => None,
@@ -378,8 +393,9 @@ async fn establish(
 	// a Server that goes silent anywhere else. Answers to keepalives count as activity.
 	config.inactivity_timeout = keepalive.map(|interval| interval.saturating_mul(count_max.saturating_add(1)));
 	config.nodelay = true;
-	// Tenkai records only the Ed25519 host key of a Server.
-	config.preferred.key = std::borrow::Cow::Owned(vec![Algorithm::Ed25519]);
+	// Negotiate only the expected host key algorithm (default `ssh-ed25519`), so pinned Servers keep presenting
+	// the exact key whose fingerprint or verifier the caller expects.
+	config.preferred.key = std::borrow::Cow::Owned(vec![host_key]);
 	// Hybrid post-quantum key exchange only: a Server without one is refused rather than silently classical.
 	config.preferred.kex = Preferred::POST_QUANTUM.kex;
 

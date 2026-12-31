@@ -13,12 +13,15 @@ import {
 	generateEd25519KeyPair,
 	SshError,
 	type ConnectOptions,
+	type HostKeyAlgorithm,
 } from '../src/index.js';
 import {
 	base,
 	classicalPort,
 	corruptEcdsaP384Scalar,
 	fingerprintOf,
+	hostKeyFingerprints,
+	hostKeyTypeOf,
 	key,
 	nonOpenSshPrivateKeys,
 	sleep,
@@ -415,6 +418,96 @@ test('connect rejects a key it cannot use before any connection', async () => {
 				error instanceof SshError && error.code === 'INVALID_KEY' && !/PRIVATE KEY/u.test(error.message),
 		);
 	}
+});
+
+test('connect negotiates the selected host key algorithm and defaults to ssh-ed25519', async (t) => {
+	const cases: Array<{
+		algorithm?: HostKeyAlgorithm;
+		expectedWireType: string;
+		expectedFingerprint: string | undefined;
+	}> = [
+		{
+			algorithm: undefined,
+			expectedWireType: 'ssh-ed25519',
+			expectedFingerprint: hostKeyFingerprints['ssh-ed25519'],
+		},
+		{
+			algorithm: 'ssh-ed25519',
+			expectedWireType: 'ssh-ed25519',
+			expectedFingerprint: hostKeyFingerprints['ssh-ed25519'],
+		},
+		{
+			algorithm: 'ecdsa-sha2-nistp384',
+			expectedWireType: 'ecdsa-sha2-nistp384',
+			expectedFingerprint: hostKeyFingerprints['ecdsa-sha2-nistp384'],
+		},
+		{
+			algorithm: 'rsa-sha2-512',
+			expectedWireType: 'ssh-rsa',
+			expectedFingerprint: hostKeyFingerprints['rsa-sha2-512'],
+		},
+	];
+
+	for (const { algorithm, expectedWireType, expectedFingerprint } of cases) {
+		assert.ok(expectedFingerprint, `missing fingerprint for ${algorithm ?? 'default'}`);
+
+		const byFingerprint = await session(t, {
+			hostKeyAlgorithm: algorithm,
+			hostKeyFingerprint: expectedFingerprint,
+			privateKey: key('client_ecdsa_p384_key'),
+		});
+
+		assert.match(byFingerprint.kex, /^(sntrup761x25519-sha512(@openssh\.com)?|mlkem768x25519-sha256)$/u);
+
+		let seenWireType: string | undefined;
+		await session(t, {
+			hostKeyAlgorithm: algorithm,
+			hostKeyFingerprint: undefined,
+			hostVerifier: (hostKey) => {
+				seenWireType = hostKeyTypeOf(hostKey);
+
+				return fingerprintOf(hostKey) === expectedFingerprint;
+			},
+		});
+		assert.equal(seenWireType, expectedWireType);
+	}
+
+	// Pinning an Ed25519 fingerprint fails when negotiating ECDSA P-384 or RSA SHA2-512.
+	for (const hostKeyAlgorithm of ['ecdsa-sha2-nistp384', 'rsa-sha2-512'] as const) {
+		const rejected = await connectError({
+			hostKeyAlgorithm,
+			hostKeyFingerprint: hostKeyFingerprints['ssh-ed25519'],
+		});
+
+		assert.equal(rejected.code, 'HOST_KEY_REJECTED');
+	}
+});
+
+test('connect rejects an unsupported hostKeyAlgorithm before connecting and destroys sock', async () => {
+	for (const hostKeyAlgorithm of ['ssh-rsa', 'ecdsa-sha2-nistp256', '']) {
+		await assert.rejects(
+			connect({
+				...base,
+				host: '192.0.2.1',
+				// SAFETY: testing invalid runtime arguments from JavaScript callers.
+				hostKeyAlgorithm: hostKeyAlgorithm as HostKeyAlgorithm,
+			}),
+			{ name: 'SshError', code: 'INVALID_ARGUMENT' },
+		);
+	}
+
+	const sock = net.connect({ host: '127.0.0.1', port: base.port });
+	await assert.rejects(
+		connect({
+			...base,
+			host: undefined,
+			sock,
+			// SAFETY: testing invalid runtime arguments from JavaScript callers.
+			hostKeyAlgorithm: 'ssh-rsa' as HostKeyAlgorithm,
+		}),
+		{ name: 'SshError', code: 'INVALID_ARGUMENT' },
+	);
+	assert.equal(sock.destroyed, true);
 });
 
 test('connect rejects a wrong host key, and only a synchronous true from hostVerifier trusts the Server', async (t) => {

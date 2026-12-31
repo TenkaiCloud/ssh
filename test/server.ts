@@ -8,12 +8,18 @@ export const port = Number(process.env.SSH_TEST_PORT ?? 2222);
 export const classicalPort = port + 1;
 export const keys = process.env.SSH_TEST_KEYS ?? new URL('.tmp', import.meta.url).pathname;
 
+export const hostKeyFingerprints = {
+	'ssh-ed25519': process.env.SSH_TEST_FINGERPRINT,
+	'ecdsa-sha2-nistp384': process.env.SSH_TEST_ECDSA_P384_FINGERPRINT,
+	'rsa-sha2-512': process.env.SSH_TEST_RSA_FINGERPRINT,
+} as const;
+
 export const base = {
 	host: '127.0.0.1',
 	port,
 	username: 'root',
 	privateKey: readFileSync(`${keys}/client_key`, 'utf8'),
-	hostKeyFingerprint: process.env.SSH_TEST_FINGERPRINT,
+	hostKeyFingerprint: hostKeyFingerprints['ssh-ed25519'],
 };
 
 export const key = (name: string) => readFileSync(`${keys}/${name}`, 'utf8');
@@ -22,6 +28,13 @@ export const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve
 /** A host key's fingerprint as `ssh-keygen -lf` prints it. */
 export const fingerprintOf = (hostKey: Buffer) =>
 	`SHA256:${createHash('sha256').update(hostKey).digest('base64').replace(/=+$/u, '')}`;
+
+/** The SSH wire-format key type at the start of a host key blob. */
+export function hostKeyTypeOf(hostKey: Buffer): string {
+	const length = hostKey.readUInt32BE(0);
+
+	return hostKey.subarray(4, 4 + length).toString('utf8');
+}
 
 /** Non-OpenSSH PEM private keys that must be rejected with INVALID_KEY. */
 export function nonOpenSshPrivateKeys(): string[] {

@@ -154,7 +154,8 @@ jobs:
           eval "$(test/start-sshd.sh)"
           cp -r test/.tmp /tmp/smoke/keys
           docker run --rm --network host -v /tmp/smoke:/smoke \
-            -e SSH_TEST_PORT -e SSH_TEST_FINGERPRINT -e SSH_TEST_KEYS=/smoke/keys \
+            -e SSH_TEST_PORT -e SSH_TEST_FINGERPRINT -e SSH_TEST_ECDSA_P384_FINGERPRINT -e SSH_TEST_RSA_FINGERPRINT \
+            -e SSH_TEST_KEYS=/smoke/keys \
             node:26-bookworm-slim sh -euc '
               mkdir /app && cd /app && npm init -y >/dev/null && npm pkg set type=module
               npm install --no-audit --no-fund --ignore-scripts /smoke/*.tgz typescript@6 @types/node@24

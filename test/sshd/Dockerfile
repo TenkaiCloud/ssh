@@ -6,8 +6,11 @@ ARG BASE=debian:12
 FROM ${BASE}
 RUN apt-get update && apt-get install -y --no-install-recommends openssh-server openssl socat && rm -rf /var/lib/apt/lists/* \
 	&& mkdir -p /run/sshd /root/.ssh && chmod 700 /root/.ssh \
-	&& rm -f /etc/ssh/ssh_host_* && ssh-keygen -q -t ed25519 -N '' -f /etc/ssh/ssh_host_ed25519_key \
-	&& printf 'HostKey /etc/ssh/ssh_host_ed25519_key\nPermitRootLogin prohibit-password\nPasswordAuthentication no\nLogLevel VERBOSE\n' > /etc/ssh/sshd_config.d/test.conf \
+	&& rm -f /etc/ssh/ssh_host_* \
+	&& ssh-keygen -q -t ed25519 -N '' -f /etc/ssh/ssh_host_ed25519_key \
+	&& ssh-keygen -q -t ecdsa -b 384 -N '' -f /etc/ssh/ssh_host_ecdsa_key \
+	&& ssh-keygen -q -t rsa -b 3072 -N '' -f /etc/ssh/ssh_host_rsa_key \
+	&& printf 'HostKey /etc/ssh/ssh_host_ed25519_key\nHostKey /etc/ssh/ssh_host_ecdsa_key\nHostKey /etc/ssh/ssh_host_rsa_key\nPermitRootLogin prohibit-password\nPasswordAuthentication no\nLogLevel VERBOSE\n' > /etc/ssh/sshd_config.d/test.conf \
 	&& echo 'PerSourcePenalties no' >> /etc/ssh/sshd_config.d/test.conf \
 	&& (/usr/sbin/sshd -t 2>/dev/null || sed -i '/PerSourcePenalties/d' /etc/ssh/sshd_config.d/test.conf)
 COPY authorized_keys /root/.ssh/authorized_keys

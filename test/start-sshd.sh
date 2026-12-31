@@ -28,4 +28,6 @@ for _ in $(seq 50); do
 done
 $docker exec "$name" cat /server.crt > "$tmp/server.crt"
 fingerprint="$($docker exec "$name" ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub | awk '{print $2}')"
-echo "export SSH_TEST_PORT=$port SSH_TEST_FINGERPRINT=$fingerprint SSH_TEST_CONTAINER=$name SSH_TEST_KEYS=$tmp"
+ecdsa_p384_fingerprint="$($docker exec "$name" ssh-keygen -lf /etc/ssh/ssh_host_ecdsa_key.pub | awk '{print $2}')"
+rsa_fingerprint="$($docker exec "$name" ssh-keygen -lf /etc/ssh/ssh_host_rsa_key.pub | awk '{print $2}')"
+echo "export SSH_TEST_PORT=$port SSH_TEST_FINGERPRINT=$fingerprint SSH_TEST_ECDSA_P384_FINGERPRINT=$ecdsa_p384_fingerprint SSH_TEST_RSA_FINGERPRINT=$rsa_fingerprint SSH_TEST_CONTAINER=$name SSH_TEST_KEYS=$tmp"
