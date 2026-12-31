@@ -15,6 +15,7 @@ russh = { version = "=0.67.1", default-features = false, features = [
 	"kex-mlkem",
 	"kex-sntrup",
 	"cipher-aes-gcm",
+	"key-ecdsa",
 ] }
 napi = { version = "3", features = ["async", "napi4"] }
 napi-derive = "3"

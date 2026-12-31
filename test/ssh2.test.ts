@@ -8,7 +8,7 @@ import { text } from 'node:stream/consumers';
 import { test, type TestContext } from 'node:test';
 import tls from 'node:tls';
 import { Client, SshError, type Channel, type ConnectConfig } from '../src/ssh2.js';
-import { base, fingerprintOf, key, nonOpenSshPrivateKeys, port, sleep } from './server.js';
+import { base, corruptEcdsaP384Scalar, fingerprintOf, key, nonOpenSshPrivateKeys, port, sleep } from './server.js';
 
 /** A connected client, destroyed after the test. */
 async function connected(t: TestContext, config: Partial<ConnectConfig> = {}) {
@@ -223,7 +223,16 @@ test('a key it cannot use destroys the socket handed to connect()', () => {
 });
 
 test('a key it cannot use throws from connect(), without the key in the message', () => {
-	for (const privateKey of [key('rsa_key'), ...nonOpenSshPrivateKeys(), 'not a key', 42]) {
+	for (const privateKey of [
+		key('rsa_key'),
+		key('ecdsa_p256_key'),
+		key('ecdsa_p521_key'),
+		key('encrypted_ecdsa_p384_key'),
+		...nonOpenSshPrivateKeys(),
+		corruptEcdsaP384Scalar(key('client_ecdsa_p384_key')),
+		'not a key',
+		42,
+	]) {
 		assert.throws(
 			// SAFETY: 42 is a key from JavaScript, which the types would refuse.
 			() => new Client().connect({ ...base, privateKey: privateKey as string }),
@@ -240,6 +249,15 @@ test('a key it cannot use throws from connect(), without the key in the message'
 
 test('a key as a Buffer connects', async (t) => {
 	await connected(t, { privateKey: Buffer.from(base.privateKey) });
+});
+
+test('an ECDSA P-384 client key connects', async (t) => {
+	for (const privateKey of [key('client_ecdsa_p384_key'), Buffer.from(key('client_ecdsa_p384_key'))]) {
+		const client = await connected(t, { privateKey });
+		const channel = await exec(client, 'echo ok');
+		const result = await collect(channel);
+		assert.equal(result.stdout, 'ok\n');
+	}
 });
 
 test('a refused user key reads as client-authentication', async () => {

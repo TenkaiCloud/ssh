@@ -2,6 +2,7 @@
 // wraps it as the promise API and `src/ssh2.ts` as an ssh2-shaped `Client`; this module is not part of the public API.
 //
 //   const { publicKey, privateKey } = generateEd25519KeyPair()
+//   const { publicKey, privateKey } = generateEcdsaP384KeyPair()
 //   checkPrivateKey(privateKey)                        // synchronous: INVALID_KEY before any connection
 //   const socket = duplicateSocket(sock._handle.fd)    // optional; synchronous, before JS can close the fd
 //   const session = await connect({ host, port, username, privateKey, ... }, socket?, hostVerifier?, cancel?)
@@ -32,8 +33,9 @@ use napi::threadsafe_function::ThreadsafeFunction;
 use napi::{Error, Status};
 use napi_derive::napi;
 use russh::client::{self, AuthResult, DisconnectReason, Handle};
+use russh::keys::signature::{Signer, Verifier};
 use russh::keys::{
-	key::safe_rng, ssh_key, Algorithm, HashAlg, PrivateKey, PrivateKeyWithHashAlg, PublicKeyOrCertificate,
+	key::safe_rng, ssh_key, Algorithm, EcdsaCurve, HashAlg, PrivateKey, PrivateKeyWithHashAlg, PublicKeyOrCertificate,
 };
 use russh::{AlgorithmKind, ChannelMsg, Disconnect, Preferred};
 use tokio::sync::{mpsc, oneshot, watch};
@@ -85,7 +87,7 @@ pub fn duplicate_socket(fd: i32) -> Result<Socket> {
 }
 
 #[napi(object)]
-pub struct Ed25519KeyPair {
+pub struct KeyPair {
 	/// One OpenSSH public line without a comment or trailing newline.
 	pub public_key: String,
 	/// The matching unencrypted OpenSSH private key.
@@ -93,20 +95,28 @@ pub struct Ed25519KeyPair {
 }
 
 #[napi]
-pub fn generate_ed25519_key_pair() -> Result<Ed25519KeyPair> {
+pub fn generate_ed25519_key_pair() -> Result<KeyPair> {
 	PrivateKey::random(&mut safe_rng(), Algorithm::Ed25519)
 		.and_then(encode_key_pair)
 		.map_err(|_| failure("KEY_GENERATION_FAILED", "Could not generate an OpenSSH Ed25519 key pair"))
 }
 
-fn encode_key_pair(key: PrivateKey) -> ssh_key::Result<Ed25519KeyPair> {
-	Ok(Ed25519KeyPair {
+#[napi]
+pub fn generate_ecdsa_p384_key_pair() -> Result<KeyPair> {
+	PrivateKey::random(&mut safe_rng(), Algorithm::Ecdsa { curve: EcdsaCurve::NistP384 })
+		.and_then(encode_key_pair)
+		.map_err(|_| failure("KEY_GENERATION_FAILED", "Could not generate an OpenSSH ECDSA P-384 key pair"))
+}
+
+fn encode_key_pair(key: PrivateKey) -> ssh_key::Result<KeyPair> {
+	Ok(KeyPair {
 		public_key: key.public_key().to_openssh()?,
 		private_key: key.to_openssh(ssh_key::LineEnding::LF)?.to_string(),
 	})
 }
 
-/// Decodes `key` as `connect` will, so a key it cannot use fails before any connection: unencrypted Ed25519 only.
+/// Decodes `key` as `connect` will, so a key it cannot use fails before any connection:
+/// unencrypted Ed25519 or ECDSA P-384 only.
 #[napi]
 pub fn check_private_key(key: String) -> Result<()> {
 	decode_key(&key).map(|_| ())
@@ -134,14 +144,34 @@ fn parse_openssh_key(key: &str) -> ssh_key::Result<PrivateKey> {
 }
 
 fn decode_key(key: &str) -> Result<PrivateKey> {
+	use ssh_key::private::{EcdsaKeypair, KeypairData};
+
 	// Never the key itself in the message.
 	let key =
 		parse_openssh_key(key).map_err(|_| failure("INVALID_KEY", "The key is not an OpenSSH private key"))?;
 	if key.is_encrypted() {
 		return Err(failure("INVALID_KEY", "The key is encrypted"));
 	}
-	if key.algorithm() != Algorithm::Ed25519 {
-		return Err(failure("INVALID_KEY", format!("Only Ed25519 keys are supported, not {}", key.algorithm())));
+	match key.key_data() {
+		KeypairData::Ed25519(_) => {}
+		KeypairData::Ecdsa(EcdsaKeypair::NistP384 { public, .. }) => {
+			// RFC 5656 §3.1 requires uncompressed EC points (0x04 || X || Y); OpenSSH rejects compressed ones.
+			if public.is_compressed() {
+				return Err(failure("INVALID_KEY", "The ECDSA P-384 public key must be uncompressed"));
+			}
+			// ssh-key validates Ed25519 keypairs on decode, but not ECDSA scalars or public/private consistency.
+			let signature = key
+				.try_sign(b"")
+				.map_err(|_| failure("INVALID_KEY", "The ECDSA P-384 private key is invalid"))?;
+			Verifier::verify(key.public_key(), b"", &signature)
+				.map_err(|_| failure("INVALID_KEY", "The ECDSA P-384 key pair is inconsistent"))?;
+		}
+		_ => {
+			return Err(failure(
+				"INVALID_KEY",
+				format!("Only Ed25519 and ECDSA P-384 keys are supported, not {}", key.algorithm()),
+			));
+		}
 	}
 	Ok(key)
 }
@@ -906,49 +936,161 @@ impl SshChannel {
 	}
 }
 
+#[cfg(test)]
+fn assert_openssh_matches_public_key(pair: &KeyPair) {
+	use std::fs::{self, OpenOptions};
+	use std::io::Write;
+	use std::os::unix::fs::OpenOptionsExt;
+	use std::process::Command;
+	use std::sync::atomic::AtomicU64;
+
+	static COUNTER: AtomicU64 = AtomicU64::new(0);
+	let path = std::env::temp_dir().join(format!(
+		"tenkai-ssh-key-test-{}-{}.key",
+		std::process::id(),
+		COUNTER.fetch_add(1, Ordering::Relaxed),
+	));
+	let _ = fs::remove_file(&path);
+	// macOS `/dev/stdin` pipes have mode 0660, which OpenSSH rejects as too open; a 0600 temp file works everywhere.
+	OpenOptions::new()
+		.create_new(true)
+		.write(true)
+		.mode(0o600)
+		.open(&path)
+		.unwrap()
+		.write_all(pair.private_key.as_bytes())
+		.unwrap();
+
+	let output = Command::new("ssh-keygen").args(["-y", "-P", "", "-f"]).arg(&path).output().unwrap();
+	let _ = fs::remove_file(&path);
+	assert!(output.status.success(), "ssh-keygen -y failed: {}", String::from_utf8_lossy(&output.stderr));
+	assert_eq!(output.stdout, format!("{}\n", pair.public_key).as_bytes());
+}
+
 #[test]
 fn openssh_preserves_a_leading_zero_in_the_ed25519_point() {
 	use russh::keys::ssh_key::private::Ed25519Keypair;
-	use std::io::Write;
-	use std::process::{Command, Stdio};
 
 	// Ed25519 points are 32 bytes, even when the first byte is zero.
 	let key = Ed25519Keypair::from_seed(&[79; 32]);
 	assert_eq!(key.public.0[0], 0);
 	let pair = encode_key_pair(key.into()).unwrap();
-	let mut child = Command::new("ssh-keygen")
-		.args(["-y", "-P", "", "-f", "/dev/stdin"])
-		.stdin(Stdio::piped())
-		.stdout(Stdio::piped())
-		.spawn().unwrap();
-	child.stdin.take().unwrap().write_all(pair.private_key.as_bytes()).unwrap();
-	let output = child.wait_with_output().unwrap();
-	assert!(output.status.success());
-	assert!(output.stdout == format!("{}\n", pair.public_key).as_bytes());
+	assert_openssh_matches_public_key(&pair);
 }
 
 #[test]
-fn decode_key_rejects_non_openssh_keys() {
+fn openssh_accepts_generated_ecdsa_p384_keys_and_scalar_edge_cases() {
+	use russh::keys::ssh_key::private::{EcdsaKeypair, KeypairData};
+
+	let generated = generate_ecdsa_p384_key_pair().unwrap();
+	assert!(generated.public_key.starts_with("ecdsa-sha2-nistp384 "));
+	assert!(!generated.public_key.ends_with('\n'));
+	assert_openssh_matches_public_key(&generated);
+
+	// Exercise both mpint edge cases for P-384 private scalars:
+	// - high bit set (requires a leading 0x00 sign byte in SSH mpint encoding)
+	// - leading zero byte (scalar < 2^376)
+	let mut rng = safe_rng();
+	let mut high_bit = None;
+	let mut leading_zero = None;
+	while high_bit.is_none() || leading_zero.is_none() {
+		let key = PrivateKey::random(&mut rng, Algorithm::Ecdsa { curve: EcdsaCurve::NistP384 }).unwrap();
+		let KeypairData::Ecdsa(EcdsaKeypair::NistP384 { private, .. }) = key.key_data() else {
+			panic!("expected NIST P-384 keypair");
+		};
+		let first = private.as_slice()[0];
+		if first >= 0x80 && high_bit.is_none() {
+			high_bit = Some(key);
+		} else if first == 0x00 && leading_zero.is_none() {
+			leading_zero = Some(key);
+		}
+	}
+
+	assert_openssh_matches_public_key(&encode_key_pair(high_bit.unwrap()).unwrap());
+	assert_openssh_matches_public_key(&encode_key_pair(leading_zero.unwrap()).unwrap());
+}
+
+#[test]
+fn decode_key_rejects_non_openssh_and_invalid_ecdsa_p384_keys() {
 	use russh::keys::encode_pkcs8_pem;
+	use russh::keys::ssh_key::private::{EcdsaKeypair, EcdsaPrivateKey, KeypairData};
+	use russh::keys::ssh_key::sec1;
 
 	let ed25519 = generate_ed25519_key_pair().unwrap();
+	let ecdsa = generate_ecdsa_p384_key_pair().unwrap();
+	// Control: valid unencrypted OpenSSH Ed25519 and ECDSA P-384 keys decode cleanly.
 	let decoded_ed25519 = decode_key(&ed25519.private_key).unwrap();
+	let decoded_ecdsa = decode_key(&ecdsa.private_key).unwrap();
 
 	// Unevenly wrapped OpenSSH PEM bodies (e.g. 64-char first line, 70-char remainder) stay accepted like OpenSSH.
-	let body: String = ed25519.private_key.lines().filter(|line| !line.starts_with("-----")).collect();
-	let (first, rest) = body.split_at(64);
-	let mut uneven = String::from("-----BEGIN OPENSSH PRIVATE KEY-----\n");
-	uneven.push_str(first);
-	uneven.push('\n');
-	for chunk in rest.as_bytes().chunks(70) {
-		uneven.push_str(std::str::from_utf8(chunk).unwrap());
+	for valid_pem in [&ed25519.private_key, &ecdsa.private_key] {
+		let body: String = valid_pem
+			.lines()
+			.filter(|line| !line.starts_with("-----"))
+			.collect();
+		let (first, rest) = body.split_at(64);
+		let mut uneven = String::from("-----BEGIN OPENSSH PRIVATE KEY-----\n");
+		uneven.push_str(first);
 		uneven.push('\n');
+		for chunk in rest.as_bytes().chunks(70) {
+			uneven.push_str(std::str::from_utf8(chunk).unwrap());
+			uneven.push('\n');
+		}
+		uneven.push_str("-----END OPENSSH PRIVATE KEY-----\n");
+		assert!(decode_key(&uneven).is_ok(), "unevenly wrapped OpenSSH key should decode");
 	}
-	uneven.push_str("-----END OPENSSH PRIVATE KEY-----\n");
-	assert!(decode_key(&uneven).is_ok(), "unevenly wrapped OpenSSH key should decode");
 
-	let mut pkcs8 = Vec::new();
-	encode_pkcs8_pem(&decoded_ed25519, &mut pkcs8).unwrap();
-	let error = decode_key(&String::from_utf8(pkcs8).unwrap()).unwrap_err();
+	// Non-OpenSSH PEM envelopes (PKCS#8) must be rejected for both algorithms.
+	for valid in [&decoded_ed25519, &decoded_ecdsa] {
+		let mut pkcs8 = Vec::new();
+		encode_pkcs8_pem(valid, &mut pkcs8).unwrap();
+		let error = decode_key(&String::from_utf8(pkcs8).unwrap()).unwrap_err();
+		assert!(error.reason.starts_with("INVALID_KEY:"), "unexpected error: {}", error.reason);
+	}
+
+	// Mismatched ECDSA P-384 keypair (public point does not match private scalar).
+	let KeypairData::Ecdsa(EcdsaKeypair::NistP384 { public, private }) = decoded_ecdsa.key_data() else {
+		panic!("expected NIST P-384 keypair");
+	};
+	let mut flipped = [0u8; 48];
+	flipped.copy_from_slice(private.as_slice());
+	flipped[47] ^= 1;
+	let mismatched = PrivateKey::new(
+		KeypairData::Ecdsa(EcdsaKeypair::NistP384 { public: *public, private: EcdsaPrivateKey::from(flipped) }),
+		"",
+	)
+	.unwrap()
+	.to_openssh(ssh_key::LineEnding::LF)
+	.unwrap();
+	let error = decode_key(&mismatched).unwrap_err();
+	assert!(error.reason.starts_with("INVALID_KEY:"), "unexpected error: {}", error.reason);
+
+	// Out-of-range ECDSA P-384 scalar (>= curve order n).
+	let out_of_range = PrivateKey::new(
+		KeypairData::Ecdsa(EcdsaKeypair::NistP384 { public: *public, private: EcdsaPrivateKey::from([0xff; 48]) }),
+		"",
+	)
+	.unwrap()
+	.to_openssh(ssh_key::LineEnding::LF)
+	.unwrap();
+	let error = decode_key(&out_of_range).unwrap_err();
+	assert!(error.reason.starts_with("INVALID_KEY:"), "unexpected error: {}", error.reason);
+
+	// Compressed SEC1 public point (0x02/0x03) is rejected by OpenSSH (RFC 5656 requires uncompressed 0x04).
+	let uncompressed = public.as_bytes();
+	assert_eq!(uncompressed.len(), 97);
+	let mut compressed_bytes = [0u8; 49];
+	compressed_bytes[0] = 0x02 | (uncompressed[96] & 1);
+	compressed_bytes[1..].copy_from_slice(&uncompressed[1..49]);
+	let compressed_point = sec1::EncodedPoint::from_bytes(compressed_bytes).unwrap();
+	assert!(compressed_point.is_compressed());
+	let compressed = PrivateKey::new(
+		KeypairData::Ecdsa(EcdsaKeypair::NistP384 { public: compressed_point, private: private.clone() }),
+		"",
+	)
+	.unwrap()
+	.to_openssh(ssh_key::LineEnding::LF)
+	.unwrap();
+	let error = decode_key(&compressed).unwrap_err();
 	assert!(error.reason.starts_with("INVALID_KEY:"), "unexpected error: {}", error.reason);
 }

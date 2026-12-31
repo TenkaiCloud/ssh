@@ -26,9 +26,54 @@ export const fingerprintOf = (hostKey: Buffer) =>
 /** Non-OpenSSH PEM private keys that must be rejected with INVALID_KEY. */
 export function nonOpenSshPrivateKeys(): string[] {
 	return [
+		generateKeyPairSync('ec', {
+			namedCurve: 'P-384',
+			privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+			publicKeyEncoding: { type: 'spki', format: 'pem' },
+		}).privateKey,
+		generateKeyPairSync('ec', {
+			namedCurve: 'P-384',
+			privateKeyEncoding: { type: 'sec1', format: 'pem' },
+			publicKeyEncoding: { type: 'spki', format: 'pem' },
+		}).privateKey,
 		generateKeyPairSync('ed25519', {
 			privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
 			publicKeyEncoding: { type: 'spki', format: 'pem' },
 		}).privateKey,
 	];
+}
+
+/** Corrupts the private scalar of an unencrypted OpenSSH ECDSA P-384 key while keeping its framing and public key intact. */
+export function corruptEcdsaP384Scalar(opensshKey: string): string {
+	const header = '-----BEGIN OPENSSH PRIVATE KEY-----';
+	const footer = '-----END OPENSSH PRIVATE KEY-----';
+
+	const base64 = opensshKey
+		.trim()
+		.split(/\r?\n/u)
+		.filter((line) => line !== header && line !== footer)
+		.join('');
+
+	const bytes = Buffer.from(base64, 'base64');
+
+	const skipString = (offset: number) => offset + 4 + bytes.readUInt32BE(offset);
+
+	let offset = Buffer.byteLength('openssh-key-v1\0');
+	offset = skipString(offset); // ciphername
+	offset = skipString(offset); // kdfname
+	offset = skipString(offset); // kdfoptions
+	offset += 4; // nkeys
+	offset = skipString(offset); // outer public key
+	offset += 4; // private section length
+	offset += 8; // checkint1 + checkint2
+	offset = skipString(offset); // keytype
+	offset = skipString(offset); // curve
+	offset = skipString(offset); // public point Q
+	const scalarLength = bytes.readUInt32BE(offset);
+	const lastScalarByte = offset + 4 + scalarLength - 1;
+	bytes[lastScalarByte] = (bytes[lastScalarByte] ?? 0) ^ 1;
+
+	const lines = bytes.toString('base64').match(/.{1,70}/gu) ?? [];
+
+	return `${header}\n${lines.join('\n')}\n${footer}\n`;
 }

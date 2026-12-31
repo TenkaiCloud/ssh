@@ -54,17 +54,23 @@ const { stdout, stderr, exitCode, signal, truncated } = await session.exec('upti
 console.log(stdout, exitCode);
 ```
 
-### Generate an Ed25519 key pair
+### Generate a key pair
 
 ```ts
-import { generateEd25519KeyPair, type Ed25519KeyPair } from '@tenkaicloud/ssh';
+import {
+	generateEcdsaP384KeyPair,
+	generateEd25519KeyPair,
+	type EcdsaP384KeyPair,
+	type Ed25519KeyPair,
+} from '@tenkaicloud/ssh';
 
-const { publicKey, privateKey }: Ed25519KeyPair = generateEd25519KeyPair();
+const ecdsa: EcdsaP384KeyPair = generateEcdsaP384KeyPair();
+const ed25519: Ed25519KeyPair = generateEd25519KeyPair();
 ```
 
-`generateEd25519KeyPair()` runs synchronously in the native library. Each call returns two strings in memory, without writing files or logging the keys:
+`generateEcdsaP384KeyPair()` and `generateEd25519KeyPair()` run synchronously in the native library. Each call returns two strings in memory, without writing files or logging the keys:
 
-- `publicKey` is one `ssh-ed25519 <base64>` line without a comment or trailing newline. Add it to the server's `authorized_keys`.
+- `publicKey` is one `ecdsa-sha2-nistp384 <base64>` or `ssh-ed25519 <base64>` line without a comment or trailing newline. Add it to the server's `authorized_keys`.
 - `privateKey` is the matching **unencrypted** OpenSSH private key. Keep it secret and pass it directly to `connect({ privateKey, ... })`.
 
 ### Sessions and commands
@@ -183,7 +189,7 @@ This package is the SSH client of [Tenkai](https://tenkai.cloud), which uses it 
 
 In practice:
 
-- **Keys:** Unencrypted OpenSSH Ed25519 user keys and Ed25519 host keys only. Passing any other key format (including RSA, ECDSA, or encrypted keys) fails with `INVALID_KEY` before opening a connection.
+- **Keys:** Unencrypted OpenSSH Ed25519 and ECDSA P-384 user keys and Ed25519 host keys. Passing any other user key format (including RSA, ECDSA P-256/P-521, or encrypted keys) fails with `INVALID_KEY` before opening a connection.
 - **Authentication:** Public-key authentication only. No password, keyboard-interactive, or SSH agent authentication.
 - **Key exchange:** A hybrid post-quantum key exchange and strict key exchange (the Terrapin mitigation) are both required. Servers without them are refused with `WEAK_KEX`.
 - **Omitted features:** No SFTP, no reverse TCP forwarding, no SSH agent, and no Windows support.
@@ -199,21 +205,21 @@ In practice:
 
 All errors are instances of `SshError` with a `code` property:
 
-| Code                    | Meaning                                                                                                                                                |
-| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `CONNECT_FAILED`        | TCP connection, socket handoff, or protocol handshake failed                                                                                           |
-| `HANDSHAKE_TIMEOUT`     | Connection or authentication exceeded `readyTimeout` (`level: 'client-timeout'`)                                                                       |
-| `HOST_KEY_REJECTED`     | Host key did not match `hostKeyFingerprint` or was rejected by `hostVerifier`                                                                          |
-| `CLIENT_AUTHENTICATION` | Server rejected the user key (`level: 'client-authentication'`)                                                                                        |
-| `WEAK_KEX`              | Server offers no hybrid post-quantum key exchange, or no strict key exchange                                                                           |
-| `INVALID_KEY`           | Private key is missing, malformed, encrypted, or not Ed25519 (rejected by `connect()` or thrown synchronously by `Client.connect()` before connecting) |
-| `INVALID_ARGUMENT`      | Invalid TCP destination host, source IP address or port                                                                                                |
-| `KEY_GENERATION_FAILED` | `generateEd25519KeyPair()` could not generate or encode the key pair                                                                                   |
-| `ABORTED`               | Operation was cancelled (`name: 'AbortError'`)                                                                                                         |
-| `CHANNEL_FAILED`        | Server refused to open a channel, allocate a PTY, or start a command, or closed a forwarded channel without EOF                                        |
-| `CHANNEL_OVERFLOW`      | Unread TCP or Unix socket data exceeded `maxUnreadBytes`                                                                                               |
-| `CONNECTION_LOST`       | Session ended while opening or using a channel                                                                                                         |
-| `NOT_CONNECTED`         | `@tenkaicloud/ssh/ssh2` `Client` method was called before `'ready'` or without an active session                                                       |
+| Code                    | Meaning                                                                                                                                                                    |
+| ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `CONNECT_FAILED`        | TCP connection, socket handoff, or protocol handshake failed                                                                                                               |
+| `HANDSHAKE_TIMEOUT`     | Connection or authentication exceeded `readyTimeout` (`level: 'client-timeout'`)                                                                                           |
+| `HOST_KEY_REJECTED`     | Host key did not match `hostKeyFingerprint` or was rejected by `hostVerifier`                                                                                              |
+| `CLIENT_AUTHENTICATION` | Server rejected the user key (`level: 'client-authentication'`)                                                                                                            |
+| `WEAK_KEX`              | Server offers no hybrid post-quantum key exchange, or no strict key exchange                                                                                               |
+| `INVALID_KEY`           | Private key is missing, malformed, encrypted, or neither Ed25519 nor ECDSA P-384 (rejected by `connect()` or thrown synchronously by `Client.connect()` before connecting) |
+| `INVALID_ARGUMENT`      | Invalid TCP destination host, source IP address or port                                                                                                                    |
+| `KEY_GENERATION_FAILED` | `generateEd25519KeyPair()` or `generateEcdsaP384KeyPair()` could not generate or encode the key pair                                                                       |
+| `ABORTED`               | Operation was cancelled (`name: 'AbortError'`)                                                                                                                             |
+| `CHANNEL_FAILED`        | Server refused to open a channel, allocate a PTY, or start a command, or closed a forwarded channel without EOF                                                            |
+| `CHANNEL_OVERFLOW`      | Unread TCP or Unix socket data exceeded `maxUnreadBytes`                                                                                                                   |
+| `CONNECTION_LOST`       | Session ended while opening or using a channel                                                                                                                             |
+| `NOT_CONNECTED`         | `@tenkaicloud/ssh/ssh2` `Client` method was called before `'ready'` or without an active session                                                                           |
 
 ## Development and testing
 
@@ -222,7 +228,7 @@ Building from source requires a Rust toolchain. Running the test suite requires 
 ```sh
 yarn install
 yarn build
-cargo test --locked           # checks the leading-zero Ed25519 case against ssh-keygen
+cargo test --locked           # checks key decoding and OpenSSH key encoding against ssh-keygen
 eval "$(test/start-sshd.sh)"   # starts OpenSSH in Docker (default debian:12; BASE=debian:13 for ML-KEM)
 yarn test
 yarn typecheck

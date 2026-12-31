@@ -29,12 +29,25 @@ export { Channel, SshError };
 
 export type { EndReason, Exit, HostVerifier, SshErrorCode };
 
-export type Ed25519KeyPair = native.Ed25519KeyPair;
+export type KeyPair = native.KeyPair;
 
-/** Synchronously generates an OpenSSH public line and its unencrypted private key in memory. */
+export type Ed25519KeyPair = KeyPair;
+
+export type EcdsaP384KeyPair = KeyPair;
+
+/** Synchronously generates an OpenSSH Ed25519 public line and its unencrypted private key in memory. */
 export function generateEd25519KeyPair(): Ed25519KeyPair {
 	try {
 		return native.generateEd25519KeyPair();
+	} catch (error) {
+		throw typed(error);
+	}
+}
+
+/** Synchronously generates an OpenSSH ECDSA P-384 public line and its unencrypted private key in memory. */
+export function generateEcdsaP384KeyPair(): EcdsaP384KeyPair {
+	try {
+		return native.generateEcdsaP384KeyPair();
 	} catch (error) {
 		throw typed(error);
 	}
@@ -52,7 +65,7 @@ export interface ConnectOptions {
 	 */
 	sock?: Socket;
 	username: string;
-	/** An unencrypted OpenSSH Ed25519 private key. Any other key throws `INVALID_KEY` before any connection. */
+	/** An unencrypted OpenSSH Ed25519 or ECDSA P-384 private key. Any other key throws `INVALID_KEY` before any connection. */
 	privateKey: string | Uint8Array;
 	/** `SHA256:…`, as `ssh-keygen -lf` prints it. Used when no `hostVerifier` is given. */
 	hostKeyFingerprint?: string;
